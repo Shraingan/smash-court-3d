@@ -30,5 +30,37 @@
 - 界面文字为简体中文。
 
 ## 工作流
-- 每完成一项改动：跑 `--selftest` 确认无报错 → `git add -A` → `git commit`（中文说明改了什么）→ 有远程仓库时 `git push`。
+- 每完成一项改动：跑 `--selftest` 确认无报错 → `git add -A` → `git commit`（中文说明改了什么）→ `git push` 到**自己的分支**，不要直接推 main（见下方「多 Agent 协作」）。
 - 无头测试（Linux 容器）：`loadPrcFileData('', 'load-display p3headlessgl\nwindow-type offscreen')` 可离屏渲染截图；`Game()` 可直接实例化，`app.start_match()` 后用 `app.taskMgr.step()` 逐帧推进。
+
+## 多 Agent 协作（Claude + Gemini 同时开发）
+本项目由 Claude 和 Gemini 并行开发。开工前先读完本节；本节与上文冲突时以本节为准。
+
+### 模块归属（只改自己负责的文件）
+| 负责方 | 文件 | 范围 |
+|---|---|---|
+| Claude | `game.py`、`physics.py`、`ai.py` | 玩法逻辑：击球判定、规则计分、鱼跃、镜头、球的飞行、电脑对手 |
+| Gemini | `ui.py`、`arena.py`、`effects.py`、`sound.py` | 表现层：界面、场馆、特效、音效 |
+| 同一时间只能一方改（由用户指定） | `character.py`、`meshes.py` | 人物建模、动作 `CLIPS`、球拍和球的模型 |
+| 只有用户点名才能改 | `main.py`、`shaders.py`、`build_exe.bat`、`*.spec`、`AGENTS.md` | 入口、着色器、打包、本说明 |
+
+需要改别人负责的文件时：不要自己改，在 PR 描述里写清楚「需要对方配合：要改哪个函数、为什么」，由用户转给对方。
+
+### 模块之间的接口（改动前必须保持兼容）
+- `game.py` → `ui.py`：`show_menu / hide_menu / show_hud / hide_hud / set_score / set_stamina / flash_stamina / shot_tag / banner / set_rally / set_prompt / set_shot_hint / toggle_controls / show_pause / hide_pause / show_end / hide_end / update`。Gemini 可以随意改它们的内部实现和外观，但不能改函数名和已有参数；要加参数只能加带默认值的。
+- `game.py` → `ai.py`：`AIController(difficulty)`、`reset()`、`on_point(ai_score, player_score, ai_won)`、`update(dt, w)`、`choose_target(shot, contact, w)`、`stamina`。
+- `game.py` → `character.py`：`Character`、`CLIPS`、`measure_contact_offsets()`。改动作关键帧会改变拍面接触点和击球时机，PR 里必须写明改了哪些动作。
+- `game.py` → `arena.py` / `effects.py`：`Arena`、`Effects`、`Ribbon` 的现有构造参数和公开方法保持不变。
+- 改了任何接口，在同一个 PR 里更新本节。
+
+### 分支与提交
+- 分支名：`claude/<功能>`、`gemini/<功能>`，例如 `claude/ai-tuning`、`gemini/menu-polish`。每个分支只做一件事。
+- 提交说明用中文，开头标注来源：`[Claude] 调整杀球判定窗口`、`[Gemini] 计分板加入局分动画`。
+- 不直接推 main。做完推到自己的分支，在 GitHub 上开 Pull Request，由用户合并。
+- 开 PR 前：先把最新的 main 合并进自己的分支，解决冲突，再跑一次 `--selftest`，确认 `SELFTEST OK`。
+- 审查：Claude 的 PR 请 Gemini 审，Gemini 的 PR 请 Claude 审。审查方只提意见，不在对方的分支上提交。
+
+### 代码风格（两边保持一致）
+- 沿用现有写法：4 空格缩进，私有函数加下划线前缀，模块内常量全大写；注释可以中英混写，界面文字只用简体中文。
+- 不引入新的第三方依赖（目前只有 panda3d、pyinstaller）。确实需要时先在 PR 里说明，由用户决定。
+- 不新增外部素材文件，模型、贴图、音效继续用代码生成。
