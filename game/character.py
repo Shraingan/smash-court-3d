@@ -1009,6 +1009,38 @@ def blend(a, b, w):
     return out
 
 
+# ---------------------------------------------------------------- anticipation layer
+# How a real player carries the racket between shots: relaxed in front of the body while the
+# shuttle travels to the opponent, a split step as the opponent strikes, then the racket is "set"
+# (架拍) for the incoming shot the moment its height / side is read.
+CARRY = W(pelvis=(0, -4, 0), spine=(0, -1, 0), chest=(0, 0, 0), head=(0, 6, 0),
+          hR=V(0.23, 0.24, 0.90), eR=V(1, -0.6, -0.6), rD=V(0.18, 0.96, 0.10), rU=V(0, 0, 1),
+          hL=V(-0.22, 0.10, 0.90), eL=V(-1, -0.5, -0.4), fR=V(0.04, -0.02, 0), fL=V(-0.04, 0.03, 0),
+          drop=0.05)
+
+
+def _prep_from(src, w, keep_feet=0.5):
+    p = blend(READY, src, w)
+    p["fR"] = Vec3(READY["fR"]) * (1 - keep_feet) + Vec3(p["fR"]) * keep_feet
+    p["fL"] = Vec3(READY["fL"]) * (1 - keep_feet) + Vec3(p["fL"]) * keep_feet
+    return p
+
+
+PREP = {
+    "oh": _prep_from(OH_PREP, 0.92, 0.8),      # side-on, racket up by the head, free arm rising
+    "bh_oh": _prep_from(BH_PIVOT, 0.75, 0.6),  # turning to the backhand corner
+    "fh": _prep_from(FD_PREP, 0.70, 0.5),      # racket drawn back on the forehand side
+    "bh": _prep_from(BD_PREP, 0.70, 0.5),      # racket across the chest
+    # low shots: racket head dropped in front, knees loaded, ready to step in
+    "fh_low": W(READY, pelvis=(-12, -14, 0), spine=(-4, -5, 0), chest=(-6, -8, 0), head=(14, 14, 0),
+                hR=V(0.40, 0.44, 0.86), eR=V(1, -0.3, -0.7), rD=V(0.50, 0.72, -0.30), rU=V(0, 0, 1),
+                hL=V(-0.30, 0.20, 0.95), eL=V(-1, -0.4, -0.5), drop=0.24),
+    "bh_low": W(READY, pelvis=(22, -14, 0), spine=(6, -5, 0), chest=(14, -8, 0), head=(-14, 14, 0),
+                hR=V(-0.14, 0.46, 0.88), eR=V(0.4, 0.7, 0.1), rD=V(-0.62, 0.62, -0.30), rU=V(0, 0, 1),
+                hL=V(-0.32, 0.02, 0.98), eL=V(-1, -0.3, -0.5), drop=0.24),
+}
+
+
 def _smooth(x):
     x = max(0.0, min(1.0, x))
     return x * x * (3 - 2 * x)
@@ -1552,6 +1584,11 @@ class Character:
         self._decel_k = 0.0
         self._build(shirt, accent, hair, number, headband, skin, racket_variant)
         self.pose = dict(READY)
+        self._ready = 0.6
+        self._ready_tgt = 0.6
+        self._prep_tgt = (None, 0.0)
+        self._prep_w = {k: 0.0 for k in PREP}
+        self._split_t = None
         self.apply_pose(self.pose)
 
     # ------------------------------------------------------------ build
@@ -2623,6 +2660,53 @@ class Character:
                     self._blend_len = 0.055
                 self.clip_t = self.clip.hold_at
 
+    # ---- anticipation API (driven by the game every frame)
+    def set_readiness(self, r):
+        """0 = relaxed carry between shots, 1 = athletic ready stance."""
+        self._ready_tgt = max(0.0, min(1.0, r))
+
+    def set_prep(self, kind, w=1.0):
+        """Pre-set the racket for the incoming shot: kind in PREP (oh, bh_oh, fh, bh, fh_low, bh_low) or None."""
+        self._prep_tgt = (kind if kind in PREP else None, max(0.0, min(1.0, w)))
+
+    def split_step(self):
+        """Small unweighting hop as the opponent strikes."""
+        if self.clip is None and (self._split_t is None or self._split_t > 0.25):
+            self._split_t = 0.0
+
+    def _stance(self, dt):
+        """Pose used whenever no stroke clip is playing."""
+        if dt > 0.0:
+            rate = 8.0 if self._ready_tgt > self._ready else 6.0
+            self._ready += (self._ready_tgt - self._ready) * min(1.0, dt * rate)
+            kind, wt = self._prep_tgt
+            for k in self._prep_w:
+                tgt = wt if k == kind else 0.0
+                r = 6.5 if tgt > self._prep_w[k] else 8.0
+                self._prep_w[k] += (tgt - self._prep_w[k]) * min(1.0, dt * r)
+        p = blend(CARRY, READY, _smooth(self._ready))
+        for k, w in self._prep_w.items():
+            if w > 0.01:
+                p = blend(p, PREP[k], _smooth(min(1.0, w)))
+        if self._split_t is not None:
+            if dt > 0.0:
+                self._split_t += dt
+            t = self._split_t
+            if t >= 0.34:
+                self._split_t = None
+            else:
+                p = dict(p)
+                if t < 0.15:                       # unweight: small hop
+                    p["jump"] = p["jump"] + 0.055 * math.sin(math.pi * t / 0.15)
+                    p["drop"] = p["drop"] - 0.02 * math.sin(math.pi * t / 0.15)
+                else:                              # land wide and loaded
+                    f = (t - 0.15) / 0.19
+                    p["drop"] = p["drop"] + 0.065 * math.sin(math.pi * f)
+                wide = 0.05 * math.sin(math.pi * min(1.0, t / 0.34))
+                p["fR"] = Vec3(p["fR"]) + Vec3(wide, 0, 0)
+                p["fL"] = Vec3(p["fL"]) - Vec3(wide, 0, 0)
+        return p
+
     @property
     def busy(self):
         return self.clip is not None and self.clip_t < self.clip.length - 0.15
@@ -2643,7 +2727,7 @@ class Character:
         t = self._idle_t
         stand_w = max(0.0, 1.0 - self._loco_k * 1.25) * w
         br = math.sin(t * 2.4)                         # ~0.38 Hz deep athletic breathing
-        bn = math.sin(t * 2.0 * math.pi * 1.6)         # ~1.6 Hz athletic knee-spring readiness
+        bn = math.sin(t * 2.0 * math.pi * 1.6) * (0.25 + 0.75 * self._ready)   # knee-spring only when alert
         sw = math.sin(t * 3.8)                         # gentle weight sway
         sw2 = math.cos(t * 3.8)
         # subtle chest/torso breathing (stays faintly alive even while walking/shuffling)
@@ -2721,11 +2805,11 @@ class Character:
                     self._from = sample_clip(cur, cur.length)
                     self._blend_t = 0.0
                     self._blend_len = 0.18
-                anim = dict(READY)
+                anim = self._stance(dt)
             else:
                 anim = sample_clip(self.clip, self.clip_t)
         else:
-            anim = dict(READY)
+            anim = self._stance(dt)
         self._last_clip = self.clip
         if self._from is not None and self._blend_t < self._blend_len:
             anim = blend(self._from, anim, _smooth(self._blend_t / self._blend_len))

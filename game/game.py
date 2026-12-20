@@ -909,6 +909,9 @@ class Game(ShowBase):
         if shot in ("smash", "jump_smash"):
             a.stats["smash"] += 1
             self.shake = (0.65 if heavy else 0.35) if a.key == "P" else (0.38 if heavy else 0.2)
+        for b in (self.player, self.ai):
+            if b is not a and b.dive is None and b.pending is None:
+                b.char.split_step()
         self._new_shot()
         if heavy:
             self.hitstop = 0.085
@@ -1334,9 +1337,58 @@ class Game(ShowBase):
         self._update_visuals(rdt)
         return task.cont
 
+    def _incoming_contact(self, a):
+        """(time-to-contact, point) of the incoming shuttle where athlete `a` will most likely meet it."""
+        best = None
+        for (t, p, v) in self.predict_path:
+            if t < self.sim_time or p.y * a.side <= 0.05:
+                continue
+            if 0.1 < p.z < 3.3 and math.hypot(p.x - a.pos.x, p.y - a.pos.y) < 2.6:
+                return t - self.sim_time, p
+            best = (t - self.sim_time, p)
+        return best if best else (9.0, Vec3(self.shuttle.pos))
+
+    def _anticipate(self, a):
+        """Drive the character's readiness / racket preparation like a real player:
+        relaxed carry after your own shot, split step when the opponent strikes, racket set early
+        for the incoming shot once its height and side are read."""
+        c = a.char
+        sh = self.shuttle
+        if self.state in ("point", "end"):
+            c.set_readiness(0.1); c.set_prep(None); return
+        if self.state == "menu":
+            c.set_readiness(0.3); c.set_prep(None); return
+        if self.state == "serve":
+            receiving = self.server != a.key
+            c.set_readiness(1.0 if receiving else 0.6); c.set_prep(None); return
+        if sh.state != "flight":
+            c.set_readiness(0.5); c.set_prep(None); return
+        if sh.last == a.key:
+            # own shot on its way: recover relaxed; tighten into the ready stance only as the
+            # opponent is about to strike (split step comes on their contact)
+            opp = self.ai if a is self.player else self.player
+            t_opp, _ = self._incoming_contact(opp)
+            c.set_readiness(0.15 + 0.85 * max(0.0, min(1.0, (0.70 - t_opp) / 0.45)))
+            c.set_prep(None)
+            return
+        c.set_readiness(1.0)
+        t, p = self._incoming_contact(a)
+        if t > 1.1:
+            c.set_prep(None); return
+        lx = a.local_x(p)
+        if p.z >= 1.75:
+            kind = "bh_oh" if lx < -0.38 else "oh"
+        elif p.z >= 0.95:
+            kind = "bh" if lx < -0.10 else "fh"
+        else:
+            kind = "bh_low" if lx < -0.10 else "fh_low"
+        c.set_prep(kind, max(0.0, min(1.0, (1.05 - t) / 0.6)))
+
     def _animate(self, dt):
         for a in (self.player, self.ai):
             c = a.char
+            if hasattr(c, "set_readiness"):
+                self._anticipate(a)
             c.root.setPos(a.pos)
             c.root.setH(a.heading)
             c.look_target = Vec3(self.shuttle.pos) if self.shuttle.np.isHidden() is False else None
