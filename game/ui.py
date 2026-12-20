@@ -58,6 +58,7 @@ SK = 0.21       # house slant: x shift per unit of height (~12 deg)
 VC = 0.34       # baseline offset (fraction of text scale) that visually centres CJK text on a line
 
 VIEWS = ['第三人称', '第一人称']
+MODES = ['单打', '双打']
 CONTROL_ROWS = [
     (['W', 'A', 'S', 'D'], '移动'),
     (['Shift'], '冲刺（消耗耐力）'),
@@ -71,6 +72,7 @@ CONTROL_ROWS = [
     (['W', 'S'], '挥拍时点按：落点打深 / 短'),
     (['H'], '落点提示 开 / 关'),
     (['V'], '切换 第一 / 第三人称视角'),
+    (['M'], '菜单中切换 单打 / 双打'),
     (['F1'], '显示 / 隐藏操作说明'),
     (['Esc'], '暂停'),
 ]
@@ -87,6 +89,7 @@ CONTROL_ROWS_COMPACT = [
     (['A', 'D', 'W', 'S'], '挥拍时点按：选落点'),
     (['H'], '落点提示'),
     (['V'], '切换视角'),
+    (['M'], '菜单：单打 / 双打'),
     (['Esc'], '暂停'),
 ]
 
@@ -1146,7 +1149,7 @@ class UI:
         self._text(title_n, 'S M A S H    C O U R T', sc_x, -0.522, 0.030, fg=RED, center=True, italic=SK * 0.6)
         sw = self._tw('S M A S H    C O U R T', 0.030)
         self._rect(title_n, sc_x + sw + 0.03, -0.537, sc_x + sw + 0.034, -0.507, INK4, c=0.0)
-        self._text(title_n, '单打对战 · 与电脑一决高下', sc_x + sw + 0.064, -0.522, 0.030, fg=INK2, center=True)
+        self._text(title_n, '单打 / 双打 · 与电脑一决高下', sc_x + sw + 0.064, -0.522, 0.030, fg=INK2, center=True)
 
         # ---- button column
         col = tl.attachNewNode('col')
@@ -1156,27 +1159,30 @@ class UI:
         btns = []
         btns.append(self._button('menu', col, MX, -0.665, BW, 0.112, '开始比赛', on_start, style='primary',
                                  sub='START MATCH'))
-        m['b_diff'] = self._button('menu', col, MX, -0.805, BW, BH, '难度', self._cycle_diff,
+        m['b_mode'] = self._button('menu', col, MX, -0.805, BW, BH, '模式', self._cycle_mode,
+                                   value=self.settings.get('mode', MODES[0]), sub='MODE')
+        btns.append(m['b_mode'])
+        m['b_diff'] = self._button('menu', col, MX, -0.907, BW, BH, '难度', self._cycle_diff,
                                    value=self.settings.get('difficulty', '普通'), sub='DIFFICULTY')
         btns.append(m['b_diff'])
-        m['diff_desc'] = self._text(col, '', MX + 0.04, -0.877, 0.028, fg=INK2, center=True)
-        m['diff_dot'] = _skew(col, SK, 0, -0.877)
+        m['diff_desc'] = self._text(col, '', MX + 0.04, -0.979, 0.028, fg=INK2, center=True)
+        m['diff_dot'] = _skew(col, SK, 0, -0.979)
         self._rect(m['diff_dot'], MX + 0.012, -0.011, MX + 0.024, 0.011, RED, c=0.002)
-        m['b_fmt'] = self._button('menu', col, MX, -0.947, BW, BH, '赛制', self._cycle_fmt,
+        m['b_fmt'] = self._button('menu', col, MX, -1.049, BW, BH, '赛制', self._cycle_fmt,
                                   value=self.settings.get('format', FORMATS[1]), sub='FORMAT')
         btns.append(m['b_fmt'])
-        m['b_view'] = self._button('menu', col, MX, -1.049, BW, BH, '视角', self._cycle_view,
+        m['b_view'] = self._button('menu', col, MX, -1.151, BW, BH, '视角', self._cycle_view,
                                    value=self.settings.get('view', VIEWS[0]), sub='CAMERA')
         btns.append(m['b_view'])
-        m['b_hint'] = self._button('menu', col, MX, -1.151, BW, BH, '落点提示', self._toggle_hint,
+        m['b_hint'] = self._button('menu', col, MX, -1.253, BW, BH, '落点提示', self._toggle_hint,
                                    toggle=bool(self.settings.get('hint', True)), sub='LANDING HINT')
         btns.append(m['b_hint'])
-        m['b_fs'] = self._button('menu', col, MX, -1.253, BW, BH, '全屏', self._toggle_fs,
+        m['b_fs'] = self._button('menu', col, MX, -1.355, BW, BH, '全屏', self._toggle_fs,
                                  toggle=bool(self.settings.get('fullscreen', False)), sub='FULLSCREEN')
         btns.append(m['b_fs'])
-        btns.append(self._button('menu', col, MX, -1.355, BW, BH, '操作说明', self._open_controls, sub='CONTROLS',
+        btns.append(self._button('menu', col, MX, -1.457, BW, BH, '操作说明', self._open_controls, sub='CONTROLS',
                                  arrow=True))
-        btns.append(self._button('menu', col, MX, -1.457, BW, BH, '退出游戏', on_quit, style='danger', sub='QUIT'))
+        btns.append(self._button('menu', col, MX, -1.559, BW, BH, '退出游戏', on_quit, style='danger', sub='QUIT'))
         m['btns'] = btns
         self._set_diff_desc()
 
@@ -1293,6 +1299,23 @@ class UI:
         self.menu['b_fmt'].set_value(self.settings['format'])
         self._changed()
 
+    def sync_setting(self, key, value):
+        """A setting changed outside the menu (e.g. M key): keep the menu's copy and button in step."""
+        s = getattr(self, 'settings', None)
+        if s is None:
+            return
+        s[key] = value
+        btn = (getattr(self, 'menu', None) or {}).get({'mode': 'b_mode', 'view': 'b_view'}.get(key, ''))
+        if btn is not None:
+            btn.set_value(value)
+
+    def _cycle_mode(self):
+        cur = self.settings.get('mode', MODES[0])
+        i = MODES.index(cur) if cur in MODES else 0
+        self.settings['mode'] = MODES[(i + 1) % len(MODES)]
+        self.menu['b_mode'].set_value(self.settings['mode'])
+        self._changed()
+
     def _cycle_view(self):
         cur = self.settings.get('view', VIEWS[0])
         i = VIEWS.index(cur) if cur in VIEWS else 0
@@ -1398,7 +1421,8 @@ class UI:
         h['evt_lbl'] = self._text(sb, '', 0, 0, 0.021, fg=(1, 1, 1, 0.92), center=True)
         # names
         h['names'] = {}
-        for side, name, tag, z0, z1 in (('P', '你', 'P1', z_p0, z_p1), ('A', '电脑', 'CPU', z_a0, z_a1)):
+        tn = getattr(self, '_team_names', {'P': ('你', 'P1'), 'A': ('电脑', 'CPU')})
+        for side, name, tag, z0, z1 in (('P', tn['P'][0], tn['P'][1], z_p0, z_p1), ('A', tn['A'][0], tn['A'][1], z_a0, z_a1)):
             cz = (z0 + z1) * 0.5
             t1 = self._text(sb, name, 0, cz, 0.046, fg=INK, center=True)
             t2 = self._text(sb, tag, 0, cz - 0.002, 0.021, fg=INK3, center=True)
@@ -1625,6 +1649,18 @@ class UI:
             self.L['hud'].hide(speed=6.0)
 
     # ---- score (broadcast bug, poster style)
+    def set_team_names(self, p_name, p_tag, a_name, a_tag, event_sub):
+        """Scoreboard team labels, e.g. ('你 / 队友', 'P1·P2', '电脑队', 'CPU', '男子双打')."""
+        self._team_names = {'P': (p_name, p_tag), 'A': (a_name, a_tag)}
+        self._event_sub = event_sub
+        h = getattr(self, 'hud', None)
+        if h and 'names' in h:
+            for side in ('P', 'A'):
+                t1, t2, _cz = h['names'][side]
+                self._st(t1, self._team_names[side][0])
+                self._st(t2, self._team_names[side][1])
+            h['score'] = None
+
     def set_score(self, p, a, games_p, games_a, game_no, server, target, games_needed=None, history=None):
         self._ensure_hud()
         h = self.hud
@@ -1644,7 +1680,7 @@ class UI:
         sets_w = 0.074 if multi else 0.0
         cur_w = 0.124
         fmt_str = '三局两胜' if multi else ('%d分制' % int(target))
-        evt = '%s  ·  %s  ·  %s' % (EVENT_NAME, EVENT_SUB, fmt_str)
+        evt = '%s  ·  %s  ·  %s' % (EVENT_NAME, getattr(self, '_event_sub', EVENT_SUB), fmt_str)
         game_txt = '第%d局' % int(game_no)
         gw = self._tw(game_txt, 0.026) + 0.044
         hdr_need = gw + 0.024 + self._tw(evt, 0.021) + 0.03
