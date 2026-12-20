@@ -1,0 +1,7 @@
+.venv/
+build/
+dist/
+selftest/
+__pycache__/
+*.pyc
+*.spec
