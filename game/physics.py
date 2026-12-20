@@ -222,3 +222,26 @@ def in_service_box(x, y, side, right_box):
     right_sign = -1 if side > 0 else 1
     want = right_sign if right_box else -right_sign
     return x * want >= -0.02
+
+
+# ---------------------------------------------------------------- doubles
+LONG_SERVICE_D = HALF_L - 0.76   # doubles long service line (5.94 m from the net)
+
+
+def in_doubles(x, y, side):
+    """Rally in/out for doubles (side lines at 3.05 m). Lines are in."""
+    if side * y < 0:
+        return False
+    return abs(x) <= HALF_W_D + 0.02 and abs(y) <= HALF_L + 0.02
+
+
+def in_service_box_doubles(x, y, side, right_box):
+    """Doubles service court: short service line to the doubles long service line, out to the
+    doubles side line. right_box = the receiver's right court (receiver's own perspective)."""
+    if side * y < SHORT_LINE - 0.02:
+        return False
+    if abs(y) > LONG_SERVICE_D + 0.02 or abs(x) > HALF_W_D + 0.02:
+        return False
+    right_sign = -1 if side > 0 else 1
+    want = right_sign if right_box else -right_sign
+    return x * want >= -0.02

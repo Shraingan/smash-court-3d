@@ -1,5 +1,8 @@
-"""Computer opponent: reads the shuttle trajectory, moves to an intercept point, picks shots.
-Plays on the y>0 half, facing -y."""
+"""Computer player: reads the shuttle trajectory, moves to an intercept point, picks shots.
+
+The controller thinks in a team-local frame where its own half is y>0 and it faces -y
+(L(v) = (x*s, y*s) with s = its side).  The same code therefore drives the far-side opponents and
+the human's doubles partner.  In doubles it follows the TeamBrain's formation and responsibilities."""
 import math
 import random
 from panda3d.core import Vec3
@@ -16,8 +19,13 @@ def _lerp_level(f):
     return {k: a[k] + (b[k] - a[k]) * f for k in a}
 
 
+def _L(v, s):
+    return Vec3(v.x * s, v.y * s, v.z)
+
+
 class AIController:
-    def __init__(self, difficulty="普通"):
+    def __init__(self, difficulty="普通", me=None):
+        self.me = me
         self.difficulty = difficulty
         self.skill = 0.5  # adaptive skill 0..1
         self.p = dict(LEVELS.get(difficulty, LEVELS["普通"])) if difficulty != "自适应" else _lerp_level(self.skill)
@@ -49,28 +57,62 @@ class AIController:
 
     # ------------------------------------------------------------------
     def update(self, dt, w):
-        """w is the Game. Returns desired velocity (Vec3)."""
-        me = w.ai
+        """w is the Game. Returns desired world velocity (Vec3)."""
+        s = self.me.side
+        return _L(self._update_local(dt, w), s)
+
+    def _opponents(self, w):
+        return [a for a in w.athletes if a.team != self.me.team]
+
+    def _opp_pos(self, w, near=None):
+        """Local position of the opponent to play against (nearest to `near`, local)."""
+        s = self.me.side
+        opps = [_L(o.pos, s) for o in self._opponents(w)]
+        if not opps:
+            return Vec3(0, -3.4, 0)
+        if near is None or len(opps) == 1:
+            return opps[0] if len(opps) == 1 else Vec3((opps[0].x + opps[1].x) * 0.5, (opps[0].y + opps[1].y) * 0.5, 0)
+        return min(opps, key=lambda o: (o - near).length())
+
+    def _update_local(self, dt, w):
+        me = self.me
+        s = me.side
         sh = w.shuttle
-        pos = me.pos
+        pos = _L(me.pos, s)
+        doubles = getattr(w, "doubles", False)
+        brain = w.brains.get(me.team) if doubles else None
         if w.state == "serve":
             self.plan = None
             self.in_smash = False
             self.in_jump_smash = False
             self.in_speed = 0.0
-            if w.server == "A" and sh.state == "held":
+            if getattr(w, "server_ath", None) is me and sh.state == "held":
                 if self.serve_timer is None:
                     self.serve_timer = random.uniform(0.9, 1.6)
                 self.serve_timer -= dt
                 if self.serve_timer <= 0:
                     self.serve_timer = None
-                    w.ai_serve("short" if random.random() < 0.62 else "high")
+                    # doubles is mostly served short
+                    p_short = 0.85 if doubles else 0.62
+                    w.ai_serve("short" if random.random() < p_short else "high", me)
             return Vec3(0, 0, 0)
         self.serve_timer = None
         if w.state != "rally" or sh.state != "flight":
             return self._goto(pos, self.base, dt, slow=True)
 
-        if sh.last == "A":
+        if brain is not None and sh.last == me.team:
+            # own team's shot on its way: take up the formation position
+            self.plan = None
+            self.swung = False
+            self.dive_tried = False
+            self.leaving = False
+            return self._goto(pos, _L(brain.target_pos(me), s), dt, slow=False)
+        if brain is not None and not self.swung and me.pending is None and not brain.responsible(me):
+            # partner's ball: cover the formation position, stay ready
+            self.plan = None
+            return self._goto(pos, _L(brain.target_pos(me), s), dt, slow=False)
+
+        if sh.last == me.team:
             # recover to base; shade toward expected reply
             self.plan = None
             self.swung = False
@@ -80,7 +122,7 @@ class AIController:
             self.in_jump_smash = False
             self.in_speed = 0.0
             tgt = Vec3(self.base)
-            land = w.predicted_land
+            land = _L(w.predicted_land, s) if w.predicted_land is not None else None
             if land is not None:
                 tgt.x = max(-0.9, min(0.9, -land.x * 0.25))
                 tgt.y = 3.5 if land.y < -4.0 else 3.2
@@ -109,7 +151,7 @@ class AIController:
                 # realistic human freeze / split-step while visually reading smash direction
                 return Vec3(0, 0, 0)
             # anticipation: mild drift toward the expected area on non-smash shots
-            land = w.predicted_land
+            land = _L(w.predicted_land, s) if w.predicted_land is not None else None
             if land is not None and land.y > 0:
                 guess = Vec3(land.x * 0.6, min(5.5, max(1.0, land.y)), 0)
                 v = self._goto(pos, guess, dt, slow=False)
@@ -140,11 +182,11 @@ class AIController:
                     dive_p = 0.22 + 0.42 * anticip
                 if random.random() < dive_p:
                     self.swung = True
-                    w.ai_dive(cp)
+                    w.ai_dive(_L(cp, s), me)
                     return Vec3(0, 0, 0)
         if not self.swung and tleft <= plan["windup"] + 0.02:
             self.swung = True
-            w.ai_swing(plan["kind"])
+            w.ai_swing(plan["kind"], me)
         stand = plan["stand"]
         return self._goto(pos, stand, dt, slow=False)
 
@@ -159,14 +201,16 @@ class AIController:
         return d * sp
 
     def _make_plan(self, w):
-        me = w.ai
-        pos = me.pos
-        path = w.predict_path
+        me = self.me
+        s = me.side
+        pos = _L(me.pos, s)
+        path = [(t, _L(p, s), _L(v, s)) for (t, p, v) in w.predict_path]
         if not path:
             return None
         land = path[-1][1]
         # judge outs: sometimes leave a shuttle that is going long/wide
-        out = abs(land.x) > 2.59 + 0.25 or land.y > 6.70 + 0.25
+        half_w = 3.05 if getattr(w, "doubles", False) else 2.59
+        out = abs(land.x) > half_w + 0.25 or land.y > 6.70 + 0.25
         if out and random.random() < self.p["leave_out"] and w.serve_flag is False:
             self.leaving = True
             return None
@@ -219,8 +263,8 @@ class AIController:
     def _decide(self, plan, w):
         z = plan["z"]
         cy = plan["contact"].y
-        pp = w.player.pos
-        st = w.ai.stamina
+        pp = self._opp_pos(w)
+        st = self.me.stamina
         opts = []
         if z >= 2.0:
             if st >= w.SMASH_COST and cy < 5.6:
@@ -257,7 +301,13 @@ class AIController:
         return opts[-1][0]
 
     def choose_target(self, shot, contact, w):
-        pp = w.player.pos
+        """Returns a WORLD (x, y) target on the opponents' half."""
+        s = self.me.side
+        tx, ty = self._choose_target_local(shot, _L(contact, s), w)
+        return (tx * s, ty * s)
+
+    def _choose_target_local(self, shot, contact, w):
+        pp = self._opp_pos(w)
         # unforced / forced errors: pressure from late arrival and fast incoming shots
         self.fault = None
         plan = self.plan or {}
@@ -266,7 +316,7 @@ class AIController:
         pressure = 0.30 * max(0.0, min(1.0, (0.25 - slack) / 0.4)) + 0.22 * max(0.0, min(1.0, (vin - 10.0) / 14.0))
         if plan.get("side") == "bh":
             pressure += 0.04
-        if w.ai.stamina < 15:
+        if self.me.stamina < 15:
             pressure += 0.05
         anticip = self.p.get("anticip", 0.45)
         p_err = self.p["mistake"] + pressure * (1.25 - 0.5 * anticip)
@@ -278,7 +328,18 @@ class AIController:
         p_err = min(0.88, p_err)
         if random.random() < p_err:
             self.fault = "net" if random.random() < (0.52 if self.in_smash else 0.45) else "out"
-        if random.random() < 0.7 and abs(pp.x) > 0.25:
+        doubles = getattr(w, "doubles", False)
+        if doubles:
+            # doubles: hit into the space between / away from both opponents
+            opps = [_L(o.pos, self.me.side) for o in self._opponents(w)]
+            best, best_sc = 0.0, -1.0
+            for cand in (-2.4, -1.6, -0.8, 0.0, 0.8, 1.6, 2.4):
+                d = min(abs(cand - o.x) for o in opps)
+                sc = d + random.uniform(0, 0.6)
+                if sc > best_sc:
+                    best, best_sc = cand, sc
+            tx = best
+        elif random.random() < 0.7 and abs(pp.x) > 0.25:
             tx = -math.copysign(random.uniform(1.3, 2.15), pp.x)
         else:
             tx = random.uniform(-2.05, 2.05)
@@ -303,7 +364,7 @@ class AIController:
                     ty -= random.uniform(0.25, 0.75) * (0.4 + 0.6 * sf)
         if random.random() < self.p["mistake"]:
             err *= 2.6
-        if w.ai.stamina < 15:
+        if self.me.stamina < 15:
             err *= 1.5
         tx += random.gauss(0, err * 0.55)
         ty += random.gauss(0, err * (0.35 if shot in ("net", "drop", "block") else 0.6))
@@ -313,5 +374,8 @@ class AIController:
             if shot in ("clear", "lift", "push", "drive") and random.random() < 0.6:
                 ty = random.uniform(6.95, 7.5)
             else:
-                tx = math.copysign(random.uniform(2.75, 3.2), tx if tx else 1.0)
+                edge = 3.05 if doubles else 2.59
+                tx = math.copysign(random.uniform(edge + 0.16, edge + 0.6), tx if tx else 1.0)
+        if doubles and shot in ("clear", "lift", "push") and self.fault is None:
+            ty = min(ty, 6.45)
         return (tx, -ty)
