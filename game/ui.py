@@ -57,6 +57,7 @@ TXT = INK
 SK = 0.21       # house slant: x shift per unit of height (~12 deg)
 VC = 0.34       # baseline offset (fraction of text scale) that visually centres CJK text on a line
 
+VIEWS = ['第三人称', '第一人称']
 CONTROL_ROWS = [
     (['W', 'A', 'S', 'D'], '移动'),
     (['Shift'], '冲刺（消耗耐力）'),
@@ -69,6 +70,7 @@ CONTROL_ROWS = [
     (['A', 'D'], '挥拍时点按：落点打左 / 右'),
     (['W', 'S'], '挥拍时点按：落点打深 / 短'),
     (['H'], '落点提示 开 / 关'),
+    (['V'], '切换 第一 / 第三人称视角'),
     (['F1'], '显示 / 隐藏操作说明'),
     (['Esc'], '暂停'),
 ]
@@ -84,6 +86,7 @@ CONTROL_ROWS_COMPACT = [
     (['空格'], '跳杀（同样可蓄力）'),
     (['A', 'D', 'W', 'S'], '挥拍时点按：选落点'),
     (['H'], '落点提示'),
+    (['V'], '切换视角'),
     (['Esc'], '暂停'),
 ]
 
@@ -1162,15 +1165,18 @@ class UI:
         m['b_fmt'] = self._button('menu', col, MX, -0.947, BW, BH, '赛制', self._cycle_fmt,
                                   value=self.settings.get('format', FORMATS[1]), sub='FORMAT')
         btns.append(m['b_fmt'])
-        m['b_hint'] = self._button('menu', col, MX, -1.049, BW, BH, '落点提示', self._toggle_hint,
+        m['b_view'] = self._button('menu', col, MX, -1.049, BW, BH, '视角', self._cycle_view,
+                                   value=self.settings.get('view', VIEWS[0]), sub='CAMERA')
+        btns.append(m['b_view'])
+        m['b_hint'] = self._button('menu', col, MX, -1.151, BW, BH, '落点提示', self._toggle_hint,
                                    toggle=bool(self.settings.get('hint', True)), sub='LANDING HINT')
         btns.append(m['b_hint'])
-        m['b_fs'] = self._button('menu', col, MX, -1.151, BW, BH, '全屏', self._toggle_fs,
+        m['b_fs'] = self._button('menu', col, MX, -1.253, BW, BH, '全屏', self._toggle_fs,
                                  toggle=bool(self.settings.get('fullscreen', False)), sub='FULLSCREEN')
         btns.append(m['b_fs'])
-        btns.append(self._button('menu', col, MX, -1.253, BW, BH, '操作说明', self._open_controls, sub='CONTROLS',
+        btns.append(self._button('menu', col, MX, -1.355, BW, BH, '操作说明', self._open_controls, sub='CONTROLS',
                                  arrow=True))
-        btns.append(self._button('menu', col, MX, -1.355, BW, BH, '退出游戏', on_quit, style='danger', sub='QUIT'))
+        btns.append(self._button('menu', col, MX, -1.457, BW, BH, '退出游戏', on_quit, style='danger', sub='QUIT'))
         m['btns'] = btns
         self._set_diff_desc()
 
@@ -1285,6 +1291,13 @@ class UI:
         i = FORMATS.index(cur) if cur in FORMATS else 0
         self.settings['format'] = FORMATS[(i + 1) % len(FORMATS)]
         self.menu['b_fmt'].set_value(self.settings['format'])
+        self._changed()
+
+    def _cycle_view(self):
+        cur = self.settings.get('view', VIEWS[0])
+        i = VIEWS.index(cur) if cur in VIEWS else 0
+        self.settings['view'] = VIEWS[(i + 1) % len(VIEWS)]
+        self.menu['b_view'].set_value(self.settings['view'])
         self._changed()
 
     def _toggle_hint(self):

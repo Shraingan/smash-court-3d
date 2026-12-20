@@ -130,7 +130,7 @@ class Game(ShowBase):
         self.fx.foot_ring("P", (1.0, 0.3, 0.3, 0.55))
         self.fx.foot_ring("A", (0.3, 0.6, 1.0, 0.45))
 
-        self.settings = {"difficulty": "自适应", "format": "21分 · 一局", "hint": True, "fullscreen": False}
+        self.settings = {"view": "第三人称", "difficulty": "自适应", "format": "21分 · 一局", "hint": True, "fullscreen": False}
         self.ai_ctl = AIController(self.settings["difficulty"])
         self.ui = UI(self, self.font, self.sound)
 
@@ -210,6 +210,7 @@ class Game(ShowBase):
         self.accept("rcontrol", self.on_dive)
         self.accept("control", self.on_dive)
         self.accept("h", self.toggle_hint)
+        self.accept("v", self.toggle_view)
         self.accept("f1", lambda: self.ui.toggle_controls())
         self.accept("escape", self.on_escape)
         self.accept("f11", self.toggle_fullscreen)
@@ -306,6 +307,14 @@ class Game(ShowBase):
     def _to_menu(self):
         self.ui.hide_pause()
         self._enter_menu()
+
+    def toggle_view(self):
+        if self.paused:
+            return
+        fp = self.settings.get("view") != "第一人称"
+        self.settings["view"] = "第一人称" if fp else "第三人称"
+        self._tag("第一人称视角" if fp else "第三人称视角", color=(1, 1, 1, 1), size="s",
+                  world=Vec3(self.player.pos.x, self.player.pos.y, 2.2), duration=0.8)
 
     def toggle_hint(self):
         self.settings["hint"] = not self.settings["hint"]
@@ -1462,7 +1471,128 @@ class Game(ShowBase):
             return "远距离低球  Ctrl 鱼跃救球！"
         return side + " · 低点  J 挑球 · L 放网"
 
+    # ------------------------------------------------------------------ first-person camera
+    def _fp_setup(self):
+        """Main camera stops drawing the player's own head (shadows still include it)."""
+        from panda3d.core import BitMask32
+        if getattr(self, "_fp_ready", False):
+            return
+        self._fp_ready = True
+        self.cam.node().setCameraMask(BitMask32.bit(1))
+        try:
+            self.sun.node().setCameraMask(BitMask32.bit(2))
+        except Exception:
+            pass
+        self._fp_gaze = None
+        self._fp_eye = None
+        self._fp_hist = []
+
+    def _fp_hidden_nodes(self):
+        """Geometry the eye camera must not draw: head, neck, torso, pelvis and upper arms.
+        Forearms, hands, racket and legs stay visible, as in a real first-person view."""
+        if getattr(self, "_fp_hide_list", None) is not None:
+            return self._fp_hide_list
+        c = self.player.char
+        joints = {c.hips.node(), c.spine.node(), c.chest.node(), c.neck.node(), c.head.node()}
+        for d in (c.thigh, c.shin, c.foot, c.sh, c.el, c.wr):
+            for n in d.values():
+                joints.add(n.node())
+        hide = [c.head]
+        for j in (c.hips, c.spine, c.chest, c.neck, c.sh["R"], c.sh["L"]):
+            for ch in j.getChildren():
+                if ch.node() not in joints:
+                    hide.append(ch)
+        self._fp_hide_list = hide
+        return hide
+
+    def _fp_set_head_visible(self, vis):
+        from panda3d.core import BitMask32
+        if getattr(self, "_fp_body_vis", None) == vis:
+            return
+        self._fp_body_vis = vis
+        for n in self._fp_hidden_nodes():
+            if vis:
+                n.show(BitMask32.bit(1))
+            else:
+                n.hide(BitMask32.bit(1))
+
+    def _fp_target(self):
+        """Where a real player would be looking right now."""
+        sh = self.shuttle
+        a = self.player
+        if self.state == "serve":
+            if self.server == "P":
+                rec = self.ai.pos
+                return Vec3(rec.x * 0.6, rec.y - 0.8, 1.0)
+            return Vec3(self.ai.pos.x, self.ai.pos.y, 1.2)
+        if sh.state == "flight":
+            if sh.last == "P":
+                # own shot on its way: watch the opponent's preparation as much as the shuttle
+                opp = Vec3(self.ai.pos.x, self.ai.pos.y, 1.4)
+                w = 0.55 if sh.pos.z > 2.5 else 0.35
+                return sh.pos * (1 - w) + opp * w
+            return sh.pos + sh.vel * 0.07
+        if sh.state == "dead":
+            return Vec3(sh.pos.x, sh.pos.y, 0.0)
+        return Vec3(a.pos.x * 0.3, 3.5, 1.0)
+
+    def _fp_camera(self, rdt):
+        self._fp_setup()
+        self._fp_set_head_visible(False)
+        c = self.player.char
+        head = c.head
+        eye = head.getPos(self.render) + self.render.getRelativeVector(head, Vec3(0, 0.10, 0.10))
+        if self._fp_eye is None:
+            self._fp_eye = Vec3(eye)
+        # eyes ride on the head but are stabilised (vestibulo-ocular reflex): smooth out jitter
+        self._fp_eye += (eye - self._fp_eye) * min(1.0, rdt * 18.0)
+        pos = Vec3(self._fp_eye)
+        # visual reaction latency ~80 ms: look where the shuttle was a moment ago (plus a little lead)
+        tgt = self._fp_target()
+        self._fp_hist.append((self.real_time, Vec3(tgt)))
+        while len(self._fp_hist) > 2 and self.real_time - self._fp_hist[1][0] > 0.08:
+            self._fp_hist.pop(0)
+        tgt = self._fp_hist[0][1]
+        d = tgt - pos
+        if d.lengthSquared() < 1e-4:
+            d = Vec3(0, 1, 0)
+        d.normalize()
+        want_h = math.degrees(math.atan2(-d.x, d.y))
+        want_p = math.degrees(math.asin(max(-1.0, min(1.0, d.z))))
+        want_h = max(-110.0, min(110.0, want_h))
+        want_p = max(-50.0, min(62.0, want_p))
+        if self._fp_gaze is None:
+            self._fp_gaze = [want_h, want_p]
+        gh, gp = self._fp_gaze
+        eh, ep = want_h - gh, want_p - gp
+        err = math.hypot(eh, ep)
+        # smooth pursuit (≈ 180°/s) with saccades when the target jumps away (≈ 600°/s)
+        vmax = 600.0 if err > 18.0 else 180.0
+        step = min(err, vmax * rdt, err * min(1.0, rdt * 14.0) + 2.0 * rdt)
+        if err > 1e-6:
+            gh += eh / err * step
+            gp += ep / err * step
+        self._fp_gaze = [gh, gp]
+        if self.shake > 0:
+            self.shake = max(0.0, self.shake - rdt)
+            a = self.shake * 2.0
+            gh += random.uniform(-a, a); gp += random.uniform(-a, a)
+        self.fov_kick = max(0.0, self.fov_kick - rdt * 4.0)
+        self.camLens.setFov(80.0 - 5.0 * math.sin(min(1.0, self.fov_kick) * math.pi))
+        self.camLens.setNearFar(0.06, 200)
+        self.camera.setPos(pos)
+        self.camera.setHpr(gh, gp, 0)
+
     def _camera(self, rdt):
+        fp = self.settings.get("view") == "第一人称" and self.state in ("serve", "rally", "point")
+        if fp:
+            self._fp_camera(rdt)
+            return
+        if getattr(self, "_fp_ready", False):
+            self._fp_set_head_visible(True)
+            self._fp_gaze = None
+            self._fp_eye = None
+            self.camLens.setNearFar(0.2, 200)
         px = self.player.pos.x
         sh = self.shuttle
         # pull back / tilt up while the shuttle is high so clears stay in view
