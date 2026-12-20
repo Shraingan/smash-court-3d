@@ -15,6 +15,7 @@ from .arena import Arena
 from .character import Character, CLIPS, measure_contact_offsets
 from .effects import Effects, Ribbon
 from .ai import AIController
+from .doubles import TeamBrain
 
 TIME_SCALE = 0.80
 PHYS_DT = 1.0 / 120.0
@@ -58,8 +59,9 @@ class Shuttle:
 
 
 class Athlete:
-    def __init__(self, key, char, side):
+    def __init__(self, key, char, side, team=None):
         self.key = key
+        self.team = team or key
         self.char = char
         self.side = side
         self.pos = Vec3(0, side * 3.4, 0)
@@ -125,13 +127,40 @@ class Game(ShowBase):
             num = c.root.find("**/num")
             if not num.isEmpty():
                 num.setShaderOff(1)
-        self.player = Athlete("P", pc, -1)
-        self.ai = Athlete("A", ac, 1)
-        self.fx.foot_ring("P", (1.0, 0.3, 0.3, 0.55))
+        # doubles: AI partner (red #2) and second opponent (blue #5); hidden in singles
+        tc = Character(self.render, "mate", (0.84, 0.13, 0.18, 1), (0.98, 0.98, 0.98, 1), number="2",
+                       hair=(0.10, 0.07, 0.05, 1), skin=(0.90, 0.72, 0.58, 1), racket_variant="navy")
+        bc = Character(self.render, "cpu2", (0.12, 0.36, 0.85, 1), (1.0, 0.82, 0.15, 1), number="5",
+                       hair=(0.05, 0.04, 0.04, 1), skin=(0.95, 0.80, 0.68, 1))
+        for c in (tc, bc):
+            S.glossy(c.root, 20.0, 0.14)
+            S.glossy(c.racket, 95.0, 0.72)
+            num = c.root.find("**/num")
+            if not num.isEmpty():
+                num.setShaderOff(1)
+        self.player = Athlete("P", pc, -1, "P")
+        self.ai = Athlete("A", ac, 1, "A")
+        self.mate = Athlete("T", tc, -1, "P")
+        self.ai2 = Athlete("B", bc, 1, "A")
+        self.fx.foot_ring("P", (1.0, 0.78, 0.15, 0.70))   # you: gold ring
         self.fx.foot_ring("A", (0.3, 0.6, 1.0, 0.45))
+        self.fx.foot_ring("T", (1.0, 0.55, 0.55, 0.40))
+        self.fx.foot_ring("B", (0.45, 0.7, 1.0, 0.40))
+        self.swoosh["T"] = Ribbon(self.render, 10, 0.12, (1.0, 0.9, 0.7, 0.4))
+        self.swoosh["B"] = Ribbon(self.render, 10, 0.12, (0.7, 0.85, 1.0, 0.4))
+        self.doubles = False
+        self.athletes = [self.player, self.ai]
+        self.brains = {}
+        self.ctls = {}
+        self.server_ath = self.player
+        self.receiver = self.ai
+        self.court = {}
+        self.last_hitter = None
+        self._set_roster(False)
 
-        self.settings = {"view": "第三人称", "difficulty": "自适应", "format": "21分 · 一局", "hint": True, "fullscreen": False}
-        self.ai_ctl = AIController(self.settings["difficulty"])
+        self.settings = {"mode": "单打", "view": "第三人称", "difficulty": "自适应", "format": "21分 · 一局", "hint": True, "fullscreen": False}
+        self.ai_ctl = AIController(self.settings["difficulty"], self.ai)
+        self.ctls = {"A": self.ai_ctl}
         self.ui = UI(self, self.font, self.sound)
 
         self.state = "menu"
@@ -164,6 +193,38 @@ class Game(ShowBase):
         self._bind_keys()
         self.taskMgr.add(self._loop, "loop")
         self._enter_menu()
+
+    # ------------------------------------------------------------------ roster (singles / doubles)
+    def _set_roster(self, doubles):
+        self.doubles = doubles
+        self.athletes = [self.player, self.mate, self.ai, self.ai2] if doubles else [self.player, self.ai]
+        for a in (self.mate, self.ai2):
+            vis = doubles
+            for n in (a.char.root, self.fx.foot_rings[a.key]):
+                if vis:
+                    n.show()
+                else:
+                    n.hide()
+            if not vis:
+                self.swoosh[a.key].clear()
+                self.swoosh[a.key].update(Vec3(0, 0, 0))
+
+    def team_of(self, team):
+        return [a for a in self.athletes if a.team == team]
+
+    def partner_of(self, a):
+        for b in self.athletes:
+            if b is not a and b.team == a.team:
+                return b
+        return None
+
+    def ctl_of(self, a):
+        return self.ctls.get(a.key)
+
+    def partner_call(self, a, text):
+        if a.char.root.isHidden():
+            return
+        self._athlete_tag(a, text, (1.0, 0.62, 0.55, 1), duration=0.6)
 
     # ------------------------------------------------------------------ setup
     def _data_dir(self):
@@ -211,6 +272,7 @@ class Game(ShowBase):
         self.accept("control", self.on_dive)
         self.accept("h", self.toggle_hint)
         self.accept("v", self.toggle_view)
+        self.accept("m", self.toggle_mode)
         self.accept("f1", lambda: self.ui.toggle_controls())
         self.accept("escape", self.on_escape)
         self.accept("f11", self.toggle_fullscreen)
@@ -230,6 +292,7 @@ class Game(ShowBase):
         self.paused = False
         self.shuttle.state = "dead"
         self.shuttle.np.hide()
+        self._set_roster(self.settings.get("mode") == "双打")
         self.player.pos = Vec3(0.5, -3.2, 0)
         self.ai.pos = Vec3(-0.5, 3.2, 0)
         self.ui.show_menu(dict(self.settings), self.start_match, self.quit, self.on_settings)
@@ -239,6 +302,8 @@ class Game(ShowBase):
     def on_settings(self, s):
         old_fs = self.settings.get("fullscreen")
         self.settings.update(s)
+        if self.state == "menu":
+            self._set_roster(self.settings.get("mode") == "双打")
         if self.settings.get("fullscreen") != old_fs:
             self._apply_fullscreen(self.settings["fullscreen"])
 
@@ -268,14 +333,29 @@ class Game(ShowBase):
         self.ui.hide_end()
         self.ui.hide_pause()
         self.paused = False
-        self.ai_ctl = AIController(self.settings["difficulty"])
+        doubles = self.settings.get("mode") == "双打"
+        self._set_roster(doubles)
+        diff = self.settings["difficulty"]
+        self.ai_ctl = AIController(diff, self.ai)
+        self.ctls = {"A": self.ai_ctl}
+        if doubles:
+            self.ctls["B"] = AIController(diff, self.ai2)
+            self.ctls["T"] = AIController("普通" if diff == "自适应" else diff, self.mate)
+            self.brains = {"P": TeamBrain(self, "P"), "A": TeamBrain(self, "A")}
+            self._ui_team_names("你 / 队友", "P1·P2", "电脑队", "CPU", "男子双打")
+            self.court = {"P": "R", "T": "L", "A": "R", "B": "L"}
+        else:
+            self.brains = {}
+            self._ui_team_names("你", "P1", "电脑", "CPU", "男子单打")
+            self.court = {}
+        self.server_ath = self.player
         self.target, self.games_needed = FORMATS.get(self.settings["format"], (21, 1))
         self.score = {"P": 0, "A": 0}
         self.games = {"P": 0, "A": 0}
         self.game_history = []
         self.game_no = 1
         self.longest = 0
-        for a in (self.player, self.ai):
+        for a in self.athletes:
             a.stamina = MAX_STAMINA
             a.stats = dict(smash=0, smash_pts=0, errors=0, winners=0, dives=0, dive_saves=0)
             a.pending = None
@@ -316,6 +396,22 @@ class Game(ShowBase):
         self._tag("第一人称视角" if fp else "第三人称视角", color=(1, 1, 1, 1), size="s",
                   world=Vec3(self.player.pos.x, self.player.pos.y, 2.2), duration=0.8)
 
+    def _ui_team_names(self, *names):
+        # ui.set_team_names is provided by the UI layer once it supports doubles; optional
+        fn = getattr(self.ui, "set_team_names", None)
+        if fn is not None:
+            fn(*names)
+
+    def toggle_mode(self):
+        """M in the menu: switch singles / doubles (the menu background shows the line-up)."""
+        if self.state != "menu":
+            return
+        dbl = self.settings.get("mode") != "双打"
+        self.settings["mode"] = "双打" if dbl else "单打"
+        self._set_roster(dbl)
+        self.ui.shot_tag("模式：" + ("双打（你 + 电脑队友）" if dbl else "单打"), (0.0, 0.78),
+                         (1.0, 0.85, 0.3, 1), side="center", duration=1.2, tag_key="sys")
+
     def toggle_hint(self):
         self.settings["hint"] = not self.settings["hint"]
         self.ui.shot_tag("落点提示：" + ("开" if self.settings["hint"] else "关"), (0.0, 0.78),
@@ -342,7 +438,7 @@ class Game(ShowBase):
             return
         side = "left" if a.pos.x > 0.7 else "right"
         ox = -0.48 if side == "left" else 0.48
-        oz = 1.48 if a.key == "P" else 1.78
+        oz = 1.48 if a.side < 0 else 1.78
         pos2d = self._project_a2d(Vec3(a.pos.x + ox, a.pos.y, oz))
         self.ui.shot_tag(text, pos2d, color=color, heavy=heavy, side=side, duration=duration, tag_key=a.key)
 
@@ -361,14 +457,45 @@ class Game(ShowBase):
             ap, pp = Vec3(ax, 2.55, 0), Vec3(px, -3.3, 0)
         return pp, ap, even
 
+    @staticmethod
+    def _court_x_sign(a, court):
+        """World x sign of athlete a's right ('R') or left ('L') service court."""
+        return (1 if a.side < 0 else -1) * (1 if court == "R" else -1)
+
+    def _doubles_serve_setup(self):
+        """Doubles: server stands in the court given by his team's score parity, receiver diagonally."""
+        srv_team = self.server
+        rec_team = "A" if srv_team == "P" else "P"
+        even = self.score[srv_team] % 2 == 0
+        want = "R" if even else "L"
+        srv = next(a for a in self.team_of(srv_team) if self.court[a.key] == want)
+        rec = next(a for a in self.team_of(rec_team) if self.court[a.key] == want)
+        self.server_ath, self.receiver = srv, rec
+        self.serve_right = even
+        for a in self.athletes:
+            xs = self._court_x_sign(a, self.court[a.key])
+            if a is srv:
+                a.pos = Vec3(xs * 0.45, a.side * 2.35, 0)
+            elif a is rec:
+                a.pos = Vec3(xs * 0.65, a.side * 2.55, 0)
+            elif a.team == srv_team:
+                a.pos = Vec3(xs * 0.35, a.side * 4.2, 0)       # server's partner: behind, middle
+            else:
+                a.pos = Vec3(xs * 1.25, a.side * 4.1, 0)        # receiver's partner: back half of own court
+
     def _setup_serve(self):
         self.state = "serve"
         self.rally = 0
         self.ui.set_rally(0)
-        pp, ap, even = self._serve_positions()
-        self.serve_right = even
-        self.player.pos, self.ai.pos = pp, ap
-        for a in (self.player, self.ai):
+        if self.doubles:
+            self._doubles_serve_setup()
+        else:
+            pp, ap, even = self._serve_positions()
+            self.serve_right = even
+            self.player.pos, self.ai.pos = pp, ap
+            self.server_ath = self.player if self.server == "P" else self.ai
+            self.receiver = self.ai if self.server == "P" else self.player
+        for a in self.athletes:
             a.vel = Vec3(0, 0, 0)
             a.pending = None
             a.dive = None
@@ -384,32 +511,37 @@ class Game(ShowBase):
         self.predict_path = []
         self.predicted_land = None
         self.trail.clear()
-        self.ai_ctl.reset()
-        srv = self.player if self.server == "P" else self.ai
+        for c in self.ctls.values():
+            c.reset()
+        srv = self.server_ath
         srv.char.play("serve_high", hold=True)
         srv.char.clip_t = 0.0
         self._serve_hold_clip = "serve_high"
-        if self.server == "P":
+        if srv is self.player:
             self.ui.set_prompt("按 J 发高远球  ·  按 L 发网前球")
+        elif srv is self.mate:
+            self.ui.set_prompt("队友发球")
         else:
-            self.ui.set_prompt(None)
+            self.ui.set_prompt("你接发球" if self.receiver is self.player else ("队友接发球" if self.doubles else None))
 
     def _do_serve(self, who, kind):
         if self.pending_serve or self.shuttle.state != "held":
             return
-        a = self.player if who == "P" else self.ai
+        a = who if isinstance(who, Athlete) else (self.player if who == "P" else self.ai)
+        if a is not self.server_ath:
+            return
         clip = "serve_high" if kind == "high" else "serve_short"
         a.char.play(clip)
         a.char.clip_t = 0.12
-        self.pending_serve = dict(who=who, kind=kind, clip=clip)
+        self.pending_serve = dict(who=a, kind=kind, clip=clip)
         self.ui.set_prompt(None)
 
-    def ai_serve(self, kind):
-        self._do_serve("A", kind)
+    def ai_serve(self, kind, me=None):
+        self._do_serve(me or self.ai, kind)
 
     def _launch_serve(self):
         ps = self.pending_serve
-        a = self.player if ps["who"] == "P" else self.ai
+        a = ps["who"]
         sh = self.shuttle
         p = a.char.sweet.getPos(self.render)
         p.z = max(0.7, min(1.15, p.z))
@@ -419,17 +551,23 @@ class Game(ShowBase):
         right_sign = -1 if rs > 0 else 1
         want = right_sign if self.serve_right else -right_sign
         if ps["kind"] == "high":
-            tx, ty = want * random.uniform(0.6, 1.9), rs * random.uniform(6.0, 6.5)
+            if self.doubles:   # doubles long service line is 0.76 m inside the baseline
+                tx, ty = want * random.uniform(0.6, 2.4), rs * random.uniform(5.35, 5.8)
+            else:
+                tx, ty = want * random.uniform(0.6, 1.9), rs * random.uniform(6.0, 6.5)
             shot = "serve_high"
         else:
-            tx, ty = want * random.uniform(0.25, 1.2), rs * random.uniform(2.1, 2.5)
+            tx, ty = want * random.uniform(0.15, 0.9 if self.doubles else 1.2), rs * random.uniform(2.1, 2.4)
             shot = "serve_short"
-        if a.key == "A" and random.random() < self.ai_ctl.p["mistake"] * 0.5:
+        ctl = self.ctl_of(a)
+        if ctl is not None and random.random() < ctl.p["mistake"] * 0.5:
             ty += rs * random.choice([-0.45, 0.5])
         v = PH.solve_shot(shot, (p.x, p.y, p.z), (tx, ty))
         sh.set(p, Vec3(*v))
         sh.state = "flight"
-        sh.last = a.key
+        sh.last = a.team
+        self.last_hitter = a
+        self.last_shot = shot
         self.serve_flag = True
         a.stamina = max(0.0, a.stamina - COST[shot])
         self.state = "rally"
@@ -438,7 +576,7 @@ class Game(ShowBase):
         self.pending_serve = None
         if self.sound:
             self.sound.play("serve", 0.8)
-        if a.key == "P":
+        if a is self.player or a is self.mate:
             self._athlete_tag(a, SHOT_NAMES[shot], (0.9, 0.96, 1, 1), duration=0.72)
 
     # ------------------------------------------------------------------ shots
@@ -496,7 +634,7 @@ class Game(ShowBase):
     def on_shot(self, kind):
         if self.paused:
             return
-        if self.state == "serve" and self.server == "P" and self.shuttle.state == "held":
+        if self.state == "serve" and self.server_ath is self.player and self.shuttle.state == "held":
             if kind in ("clear", "smash", "jump_smash"):
                 self._do_serve("P", "high")
             elif kind in ("drop", "drive"):
@@ -506,25 +644,26 @@ class Game(ShowBase):
             return
         self.swing(self.player, kind, charge=kind in ("smash", "jump_smash"))
 
-    def ai_swing(self, kind):
-        self.swing(self.ai, kind)
+    def ai_swing(self, kind, me=None):
+        self.swing(me or self.ai, kind)
 
     def on_dive(self):
         if self.paused or self.state != "rally":
             return
         self.start_dive(self.player)
 
-    def ai_dive(self, target_xy):
+    def ai_dive(self, target_xy, me=None):
         if self.state != "rally":
             return
-        d = Vec3(target_xy.x - self.ai.pos.x, target_xy.y - self.ai.pos.y, 0)
-        self.start_dive(self.ai, d)
+        me = me or self.ai
+        d = Vec3(target_xy.x - me.pos.x, target_xy.y - me.pos.y, 0)
+        self.start_dive(me, d)
 
     def _dive_target_dir(self, a):
         """Best horizontal direction for athlete `a` to dive toward the incoming shuttle."""
         sh = self.shuttle
         aim_pt = None
-        if sh.state == "flight" and sh.last != a.key:
+        if sh.state == "flight" and sh.last != a.team:
             for (t, p, v) in self.predict_path:
                 if t < self.sim_time:
                     continue
@@ -617,7 +756,8 @@ class Game(ShowBase):
         a.pos += a.vel * dt
         # active rescue scoop window
         sh = self.shuttle
-        if not d["saved"] and 0.04 <= t <= DIVE_ACTIVE and sh.state == "flight" and sh.last != a.key:
+        if not d["saved"] and 0.04 <= t <= DIVE_ACTIVE and sh.state == "flight" and sh.last != a.team \
+                and not (self.serve_flag and self.doubles and a is not self.receiver):
             p = sh.pos
             if p.y * a.side > 0.02 and 0.03 <= p.z <= 1.30:
                 sw = a.char.sweet.getPos(self.render)
@@ -663,7 +803,7 @@ class Game(ShowBase):
                 ty = random.uniform(1.1, 1.7)
             self.fx.set_aim(Vec3(tx, ty, 0), SHOT_COLORS["dive_lift"], hold=0.6)
         else:
-            tx, ty = self.ai_ctl.choose_target("lift", p, self)
+            tx, ty = self.ctl_of(a).choose_target("lift", p, self)
             ty = abs(ty)
             if in_shot in ("smash", "jump_smash"):
                 ty = random.uniform(2.8, 4.6)
@@ -675,7 +815,8 @@ class Game(ShowBase):
         if ai_net_err:
             v = self._into_net(p, v)
         sh.set(p, Vec3(*v))
-        sh.last = a.key
+        sh.last = a.team
+        self.last_hitter = a
         sh.net_touch = False
         self.serve_flag = False
         d["saved"] = True
@@ -694,8 +835,8 @@ class Game(ShowBase):
         if self.sound:
             self.sound.play("hit", 0.95, 1.12)
             self.sound.play("cheer", 0.45)
-        lbl = "鱼跃救球！" if a.key == "P" else "电脑鱼跃救球！"
-        col = SHOT_COLORS["dive_lift"] if a.key == "P" else (0.48, 0.82, 1.0, 1)
+        lbl = {"P": "鱼跃救球！", "T": "队友鱼跃救球！"}.get(a.key, "电脑鱼跃救球！")
+        col = SHOT_COLORS["dive_lift"] if a.team == "P" else (0.48, 0.82, 1.0, 1)
         self._athlete_tag(a, lbl, col, heavy=True, duration=1.0)
 
     AIM_WINDOW = 0.28   # a direction tapped this long before the shot key still counts
@@ -770,14 +911,14 @@ class Game(ShowBase):
         cp = self._predict_contact(a)
         lx = a.local_x(cp)
         clip = self.clip_for(kind, cp.z, lx)
-        ai_jump = (a.key == "A" and clip == "jump_smash")
+        ai_jump = (a is not self.player and clip == "jump_smash")
         c.play(clip, hold=not ai_jump)
         a.pending = dict(kind=kind, timer=0.8, clip=clip, held=0.0, charging=charge, charge=0.0, grace=None,
                          t_charge=0.0, airborne=ai_jump)
         if a.key == "P":
             a.pending["aim"] = self._initial_aim()
-        if a.key == "A" and kind in ("smash", "jump_smash"):
-            sp = self.ai_ctl.p["smash_p"]
+        if a is not self.player and kind in ("smash", "jump_smash"):
+            sp = self.ctl_of(a).p["smash_p"]
             a.pending["charge"] = random.uniform(0.1, 0.35 + sp)
             a.pending["charge"] = min(a.pending["charge"], max(0.0, (a.stamina - COST[kind]) / CHARGE_EXTRA))
 
@@ -792,8 +933,10 @@ class Game(ShowBase):
         """Shuttle is within the racket's reach: near the clip's real contact point, or inside a
         generous body zone (so what looks like a hit is a hit)."""
         sh = self.shuttle
-        if sh.state != "flight" or sh.last == a.key:
+        if sh.state != "flight" or sh.last == a.team:
             return False
+        if self.doubles and self.serve_flag and a is not self.receiver:
+            return False          # only the receiver may return the serve
         p = sh.pos
         if p.y * a.side <= 0.03:
             return False
@@ -868,7 +1011,7 @@ class Game(ShowBase):
             tx, ty = self._player_target(shot, p, quality, aim)
             self.fx.set_aim(Vec3(*self._aim_point(shot, aim), 0), SHOT_COLORS.get(shot, (0.4, 0.9, 1.0, 1)), hold=0.6)
         else:
-            tx, ty = self.ai_ctl.choose_target(shot, p, self)
+            tx, ty = self.ctl_of(a).choose_target(shot, p, self)
         charge = pend.get("charge", 0.0) if shot in ("smash", "jump_smash") else 0.0
         speed = None
         if shot == "smash":
@@ -885,12 +1028,13 @@ class Game(ShowBase):
             if p.y * a.side <= 0.05:
                 p.y = a.side * 0.06
         v = PH.solve_shot(shot, (p.x, p.y, p.z), (tx, ty), speed)
-        if a.key == "A" and self.ai_ctl.fault == "net":
+        if a is not self.player and self.ctl_of(a).fault == "net":
             v = self._into_net(p, v)
         elif a.key == "P" and quality < 0.3 and random.random() < 0.15:
             v = self._into_net(p, v)
         sh.set(p, Vec3(*v))
-        sh.last = a.key
+        sh.last = a.team
+        self.last_hitter = a
         sh.net_touch = False
         self.serve_flag = False
         was_js = pend["clip"] == "jump_smash"
@@ -918,8 +1062,8 @@ class Game(ShowBase):
         if shot in ("smash", "jump_smash"):
             a.stats["smash"] += 1
             self.shake = (0.65 if heavy else 0.35) if a.key == "P" else (0.38 if heavy else 0.2)
-        for b in (self.player, self.ai):
-            if b is not a and b.dive is None and b.pending is None:
+        for b in self.athletes:
+            if b.team != a.team and b.dive is None and b.pending is None:
                 b.char.split_step()
         self._new_shot()
         if heavy:
@@ -964,7 +1108,7 @@ class Game(ShowBase):
                 self._athlete_tag(a, side + " · " + SHOT_NAMES[shot], col, duration=0.75)
         elif big:
             self._athlete_tag(a, ("重杀！ " if heavy else "杀球 ") + "%d km/h" % int(v_len * 3.6),
-                              (0.48, 0.78, 1, 1), heavy=heavy, duration=0.85)
+                              (1.0, 0.6, 0.5, 1) if a.team == "P" else (0.48, 0.78, 1, 1), heavy=heavy, duration=0.85)
 
     def _into_net(self, p, v):
         s = 1.0
@@ -985,7 +1129,8 @@ class Game(ShowBase):
         if self.serve_flag:
             l = self.predicted_land
             rs = -1 if sh.last == "A" else 1
-            self.serve_in_box_pred = PH.in_service_box(l.x, l.y, rs, self.serve_right)
+            box = PH.in_service_box_doubles if self.doubles else PH.in_service_box
+            self.serve_in_box_pred = box(l.x, l.y, rs, self.serve_right)
         self.trail.clear()
 
     # ------------------------------------------------------------------ physics & rules
@@ -1051,21 +1196,22 @@ class Game(ShowBase):
         if p.y * h_side > 0:
             valid, reason = False, "下网" if sh.net_touch or abs(p.y) < 2.5 else "未过网"
         elif self.serve_flag:
-            valid = PH.in_service_box(p.x, p.y, recv_side, self.serve_right)
+            box = PH.in_service_box_doubles if self.doubles else PH.in_service_box
+            valid = box(p.x, p.y, recv_side, self.serve_right)
             reason = "发球得分" if valid else "发球失误"
         else:
-            valid = PH.in_singles(p.x, p.y, recv_side)
+            valid = (PH.in_doubles if self.doubles else PH.in_singles)(p.x, p.y, recv_side)
             reason = "界内" if valid else "出界"
         winner = hitter if valid else ("A" if hitter == "P" else "P")
-        loser_a = self.player if winner == "A" else self.ai
-        win_a = self.player if winner == "P" else self.ai
+        hit_a = self.last_hitter if self.last_hitter is not None else (self.player if hitter == "P" else self.ai)
+        win_a = hit_a if valid else self.team_of(winner)[0]
         if valid:
             win_a.stats["winners"] += 1
             if getattr(self, "last_shot", "") in ("smash", "jump_smash") and not self.serve_flag:
                 win_a.stats["smash_pts"] += 1
                 reason = "杀球得分"
         else:
-            (self.player if hitter == "P" else self.ai).stats["errors"] += 1
+            hit_a.stats["errors"] += 1
         self.fx.floor_ring(p, (0.3, 1.0, 0.5, 1) if valid else (1.0, 0.3, 0.3, 1), 1.4, 0.9)
         if self.sound:
             self.sound.play("land", 0.35, random.uniform(0.92, 1.08))
@@ -1076,16 +1222,19 @@ class Game(ShowBase):
         self.point_timer = 2.0
         self.score[winner] += 1
         self.longest = max(self.longest, self.rally)
-        for a in (self.player, self.ai):
+        for a in self.athletes:
             a.pending = None
             self.fx.set_charge(a.key, None)
         pw = winner == "P"
-        title = "你得分！" if pw else "电脑得分"
+        title = ("我方得分！" if self.doubles else "你得分！") if pw else ("电脑队得分" if self.doubles else "电脑得分")
         sub = reason
+        who = "你的球"
+        if self.doubles and self.last_hitter is self.mate:
+            who = "队友的球"
         if reason == "出界":
-            sub = "电脑出界" if pw else "你的球出界了"
+            sub = "电脑出界" if pw else who + "出界了"
         elif reason in ("下网", "未过网"):
-            sub = "电脑下网" if pw else "你的球下网了"
+            sub = "电脑下网" if pw else who + "下网了"
         elif reason == "发球失误":
             sub = "电脑发球失误" if pw else "发球失误"
         elif reason == "界内":
@@ -1093,17 +1242,22 @@ class Game(ShowBase):
         if self.rally >= 10:
             sub += "  ·  %d 拍多拍回合" % self.rally
         self.ui.banner(title, sub, (1.0, 0.85, 0.25, 1) if pw else (0.55, 0.75, 1.0, 1), 1.8)
-        w_a = self.player if pw else self.ai
-        l_a = self.ai if pw else self.player
-        if w_a.dive is None:
-            w_a.char.play("cheer")
-        if l_a.dive is None:
-            l_a.char.play("sad")
+        for a in self.athletes:
+            if a.dive is None:
+                a.char.play("cheer" if a.team == winner else "sad")
         self.excite = 1.0 if pw else 0.5
         if self.sound:
             self.sound.play("point" if pw else "lose", 0.7)
             self.sound.play("cheer" if (pw or self.rally > 8) else "groan", 0.8 if pw else 0.5)
-        self.ai_ctl.on_point(self.score["A"], self.score["P"], not pw)
+        for k in ("A", "B"):
+            if k in self.ctls:
+                self.ctls[k].on_point(self.score["A"], self.score["P"], not pw)
+        if self.doubles:
+            if winner == self.server:
+                # serving side won the rally: server switches service court, same server
+                a1, a2 = self.team_of(winner)
+                self.court[a1.key], self.court[a2.key] = self.court[a2.key], self.court[a1.key]
+            # receiving side won: they now serve from the court given by their score; no one moves
         self.server = winner
         self._update_score_ui()
 
@@ -1121,7 +1275,9 @@ class Game(ShowBase):
                            % (self.score["P"], self.score["A"]), (1, 1, 1, 1), 2.2)
             self.game_no += 1
             self.score = {"P": 0, "A": 0}
-            for a in (self.player, self.ai):
+            if self.doubles:
+                self.court = {"P": "R", "T": "L", "A": "R", "B": "L"}
+            for a in self.athletes:
                 a.stamina = MAX_STAMINA
             if self.sound:
                 self.sound.play("whistle", 0.7)
@@ -1131,11 +1287,17 @@ class Game(ShowBase):
     def _match_end(self, w):
         self.state = "end"
         self.ui.hide_hud()
-        P, A = self.player.stats, self.ai.stats
+        def team_stats(team):
+            tot = dict(smash=0, smash_pts=0, errors=0, winners=0, dives=0, dive_saves=0)
+            for a in self.team_of(team):
+                for k in tot:
+                    tot[k] += a.stats.get(k, 0)
+            return tot
+        P, A = team_stats("P"), team_stats("A")
         stats = {
             "局分": "%d : %d" % (self.games["P"], self.games["A"]),
             "末局比分": "%d : %d" % (self.score["P"], self.score["A"]),
-            "杀球 (你/电脑)": "%d / %d" % (P["smash"], A["smash"]),
+            ("杀球 (我方/电脑队)" if self.doubles else "杀球 (你/电脑)"): "%d / %d" % (P["smash"], A["smash"]),
             "杀球得分": "%d / %d" % (P["smash_pts"], A["smash_pts"]),
             "失误": "%d / %d" % (P["errors"], A["errors"]),
             "最长回合": "%d 拍" % self.longest,
@@ -1190,16 +1352,35 @@ class Game(ShowBase):
 
     def _clamp(self, a):
         p = a.pos
-        if self.state == "serve":
-            # stay in own service court before the serve
-            right = self.serve_right if self.server == a.key else self.serve_right
+        if self.state == "serve" and (a is self.server_ath or a is self.receiver):
+            # server and receiver stay in their (diagonal) service courts before the serve
+            right = self.serve_right
             sgn = (1 if a.side < 0 else -1) * (1 if right else -1)
-            lo, hi = (0.05, 2.5) if sgn > 0 else (-2.5, -0.05)
+            w = 2.9 if self.doubles else 2.5
+            lo, hi = (0.05, w) if sgn > 0 else (-w, -0.05)
             p.x = max(lo, min(hi, p.x))
             p.y = a.side * max(2.1, min(6.4, abs(p.y)))
         else:
             p.x = max(-3.7, min(3.7, p.x))
             p.y = a.side * max(0.35, min(7.6, abs(p.y)))
+
+    def _separate(self):
+        """Team-mates never walk through each other."""
+        for team in ("P", "A"):
+            m = self.team_of(team)
+            if len(m) < 2:
+                continue
+            a, b = m
+            d = Vec3(b.pos.x - a.pos.x, b.pos.y - a.pos.y, 0)
+            dist = d.length()
+            if dist < 0.75:
+                if dist < 1e-3:
+                    d = Vec3(1, 0, 0); dist = 1e-3
+                push = d * ((0.75 - dist) / dist * 0.5)
+                if a is not self.player:
+                    a.pos -= push * (2.0 if b is self.player else 1.0)
+                if b is not self.player:
+                    b.pos += push * (2.0 if a is self.player else 1.0)
 
     def _regen(self, a, dt):
         moving = a.vel.length() > 0.6
@@ -1223,9 +1404,11 @@ class Game(ShowBase):
         sh = self.shuttle
 
         # dive cooldown & movement
-        for a in (self.player, self.ai):
+        for a in self.athletes:
             if a.dive_cd > 0:
                 a.dive_cd = max(0.0, a.dive_cd - dt)
+        for b in self.brains.values():
+            b.update(dt)
         # player
         if self.player.dive is not None:
             self._step_dive(self.player, dt)
@@ -1233,28 +1416,34 @@ class Game(ShowBase):
             self._move_player(dt)
         else:
             self._accel(self.player, Vec3(0, 0, 0), dt, 20)
-        # AI
-        if self.ai.dive is not None:
-            self._step_dive(self.ai, dt)
-        elif self.state in ("serve", "rally"):
-            want = self.ai_ctl.update(dt, self)
-            if self.ai.dive is None:
-                if self.ai.stamina < 20:
-                    want *= 0.85
-                if self.ai.char.clip is not None and self.ai.char.clip.name not in ("cheer", "sad"):
-                    want *= 0.6
-                self._accel(self.ai, want, dt, 30.0)
-        else:
-            self._accel(self.ai, Vec3(0, 0, 0), dt, 20)
-        for a in (self.player, self.ai):
+        # computer-controlled athletes (opponents and the doubles partner)
+        for a in self.athletes:
+            if a is self.player:
+                continue
+            if a.dive is not None:
+                self._step_dive(a, dt)
+            elif self.state in ("serve", "rally"):
+                ctl = self.ctl_of(a)
+                want = ctl.update(dt, self) if ctl is not None else Vec3(0, 0, 0)
+                if a.dive is None:
+                    if a.stamina < 20:
+                        want *= 0.85
+                    if a.char.clip is not None and a.char.clip.name not in ("cheer", "sad"):
+                        want *= 0.6
+                    self._accel(a, want, dt, 30.0)
+            else:
+                self._accel(a, Vec3(0, 0, 0), dt, 20)
+        for a in self.athletes:
             if self.state != "end":
                 self._clamp(a)
             if a.dive is None:
                 self._regen(a, dt)
+        if self.doubles and self.state == "rally":
+            self._separate()
 
         # serve
         if self.state == "serve":
-            srv = self.player if self.server == "P" else self.ai
+            srv = self.server_ath
             if sh.state == "held":
                 sh.pos = srv.char.held.getPos(self.render)
                 sh.vel = Vec3(0, 0, 0)
@@ -1266,7 +1455,7 @@ class Game(ShowBase):
                 srv.char.play("serve_high", hold=True)
 
         # pending swings / hits
-        for a in (self.player, self.ai):
+        for a in self.athletes:
             pend = a.pending
             if not pend:
                 continue
@@ -1290,7 +1479,7 @@ class Game(ShowBase):
             # jump-smash takeoff: launch smoothly off grounded crouch on release or shuttle arrival
             if pend["clip"] == "jump_smash" and not pend.get("airborne"):
                 lead = max(0.05, c.clip.contact - c.clip.hold_at) if c.clip else 0.25
-                t_hit = self._time_to_hit(a) if (sh.state == "flight" and sh.last != a.key) else None
+                t_hit = self._time_to_hit(a) if (sh.state == "flight" and sh.last != a.team) else None
                 if not pend["charging"] or (t_hit is not None and t_hit <= lead + 0.025):
                     pend["airborne"] = True
                     pend["charging"] = False
@@ -1307,7 +1496,7 @@ class Game(ShowBase):
                 prev = pend.get("d")
                 pend["d"] = d3
                 # strike when the shuttle is closest to the racket's contact point
-                ai_hit = (a.key == "A" and (pend["clip"] != "jump_smash" or c.clip is None
+                ai_hit = (a is not self.player and (pend["clip"] != "jump_smash" or c.clip is None
                                             or c.clip_t >= c.clip.contact - 0.055 or p.z < 2.05))
                 if ai_hit or pend["grace"] is not None or (prev is not None and d3 > prev + 0.002) \
                         or d3 < 0.3 or p.z < 0.3 or pend["timer"] < 0.05:
@@ -1368,19 +1557,25 @@ class Game(ShowBase):
         if self.state == "menu":
             c.set_readiness(0.3); c.set_prep(None); return
         if self.state == "serve":
-            receiving = self.server != a.key
-            c.set_readiness(1.0 if receiving else 0.6); c.set_prep(None); return
+            if a is self.receiver:
+                r = 1.0
+            elif a.team != self.server:
+                r = 0.85
+            else:
+                r = 0.6
+            c.set_readiness(r); c.set_prep(None); return
         if sh.state != "flight":
             c.set_readiness(0.5); c.set_prep(None); return
-        if sh.last == a.key:
+        if sh.last == a.team:
             # own shot on its way: recover relaxed; tighten into the ready stance only as the
             # opponent is about to strike (split step comes on their contact)
-            opp = self.ai if a is self.player else self.player
-            t_opp, _ = self._incoming_contact(opp)
+            t_opp = min(self._incoming_contact(o)[0] for o in self.athletes if o.team != a.team)
             c.set_readiness(0.15 + 0.85 * max(0.0, min(1.0, (0.70 - t_opp) / 0.45)))
             c.set_prep(None)
             return
         c.set_readiness(1.0)
+        if self.doubles and a.team in self.brains and self.brains[a.team].assignee not in (None, a):
+            c.set_prep(None); return       # partner's ball: stay ready, don't set the racket
         t, p = self._incoming_contact(a)
         if t > 1.1:
             c.set_prep(None); return
@@ -1394,7 +1589,7 @@ class Game(ShowBase):
         c.set_prep(kind, max(0.0, min(1.0, (1.05 - t) / 0.6)))
 
     def _animate(self, dt):
-        for a in (self.player, self.ai):
+        for a in self.athletes:
             c = a.char
             if hasattr(c, "set_readiness"):
                 self._anticipate(a)
@@ -1420,7 +1615,7 @@ class Game(ShowBase):
         show = (self.settings.get("hint") and sh.state == "flight" and sh.last == "A"
                 and self.predicted_land is not None and self.predicted_land.y < 0)
         self.fx.set_marker(self.predicted_land, self.real_time, bool(show))
-        for a in (self.player, self.ai):
+        for a in self.athletes:
             ring = self.fx.foot_rings[a.key]
             ring.setPos(a.pos.x, a.pos.y, 0.006)
             c = a.char
@@ -1522,13 +1717,17 @@ class Game(ShowBase):
         a = self.player
         if self.state == "serve":
             if self.server == "P":
-                rec = self.ai.pos
+                rec = self.receiver.pos
                 return Vec3(rec.x * 0.6, rec.y - 0.8, 1.0)
-            return Vec3(self.ai.pos.x, self.ai.pos.y, 1.2)
+            srv = self.server_ath.pos
+            return Vec3(srv.x, srv.y, 1.2)
         if sh.state == "flight":
             if sh.last == "P":
-                # own shot on its way: watch the opponent's preparation as much as the shuttle
-                opp = Vec3(self.ai.pos.x, self.ai.pos.y, 1.4)
+                # own shot on its way: watch the opponent who will play it as much as the shuttle
+                opps = [o for o in self.athletes if o.team == "A"]
+                lp = self.predicted_land if self.predicted_land is not None else sh.pos
+                o = min(opps, key=lambda o: (o.pos.x - lp.x) ** 2 + (o.pos.y - lp.y) ** 2)
+                opp = Vec3(o.pos.x, o.pos.y, 1.4)
                 w = 0.55 if sh.pos.z > 2.5 else 0.35
                 return sh.pos * (1 - w) + opp * w
             return sh.pos + sh.vel * 0.07
@@ -1623,10 +1822,15 @@ class Game(ShowBase):
         r = 15.5
         self.camera.setPos(math.sin(t) * r, -math.cos(t) * r, 5.2 + math.sin(t * 0.7) * 1.2)
         self.camera.lookAt(0, 0, 0.8)
-        for a in (self.player, self.ai):
+        for a in self.athletes:
             a.vel = Vec3(0, 0, 0)
         self.ai.pos = Vec3(-0.5, 3.2, 0)
         self.player.pos = Vec3(0.5, -3.2, 0)
+        if self.doubles:
+            self.player.pos = Vec3(1.0, -2.6, 0)
+            self.mate.pos = Vec3(-0.9, -4.4, 0)
+            self.ai.pos = Vec3(-1.0, 2.6, 0)
+            self.ai2.pos = Vec3(1.0, 4.4, 0)
         if self.player.char.clip is None and random.random() < 0.004:
             self.player.char.play(random.choice(["clear", "smash", "drop", "drive"]))
         if self.ai.char.clip is None and random.random() < 0.004:
@@ -1634,7 +1838,7 @@ class Game(ShowBase):
         self._animate(rdt)
         self.fx.set_shadow(self.shuttle.pos, False)
         self.fx.set_marker(None, 0, False)
-        for a in (self.player, self.ai):
+        for a in self.athletes:
             self.fx.foot_rings[a.key].setPos(a.pos.x, a.pos.y, 0.006)
         self.fx.update(rdt)
         self.arena.crowd_bounce(self.real_time, 0.2)
