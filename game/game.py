@@ -393,6 +393,7 @@ class Game(ShowBase):
             return
         fp = self.settings.get("view") != "第一人称"
         self.settings["view"] = "第一人称" if fp else "第三人称"
+        self._ui_sync("view", self.settings["view"])
         self._tag("第一人称视角" if fp else "第三人称视角", color=(1, 1, 1, 1), size="s",
                   world=Vec3(self.player.pos.x, self.player.pos.y, 2.2), duration=0.8)
 
@@ -402,12 +403,18 @@ class Game(ShowBase):
         if fn is not None:
             fn(*names)
 
+    def _ui_sync(self, key, value):
+        fn = getattr(self.ui, "sync_setting", None)
+        if fn is not None:
+            fn(key, value)
+
     def toggle_mode(self):
         """M in the menu: switch singles / doubles (the menu background shows the line-up)."""
         if self.state != "menu":
             return
         dbl = self.settings.get("mode") != "双打"
         self.settings["mode"] = "双打" if dbl else "单打"
+        self._ui_sync("mode", self.settings["mode"])
         self._set_roster(dbl)
         self.ui.shot_tag("模式：" + ("双打（你 + 电脑队友）" if dbl else "单打"), (0.0, 0.78),
                          (1.0, 0.85, 0.3, 1), side="center", duration=1.2, tag_key="sys")
