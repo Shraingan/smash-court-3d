@@ -1583,6 +1583,129 @@ class UI:
         h['ai_fill'] = Slice9(ask, T['sharp'], FS)
         h['ai_str'] = TexQuad(ask, T['stripe'], period=0.030)
 
+        # ---------------- first-person tactical court minimap (right below AI stamina)
+        mm = tr.attachNewNode('minimap')
+        mm.setTransparency(TransparencyAttrib.MAlpha)
+        h['mm'] = mm
+        mx0, mx1 = -0.382, -0.075
+        mz0, mz1 = -0.822, -0.205
+        Card(mm, mx0, mz0, mx1, mz1, col=_vgrad(WHITE, (0.95, 0.955, 0.968, 1)), shadow=0.30, c=0.008)
+        # header strip
+        mh0 = mz1 - 0.055
+        self._rect(mm, mx0, mh0, mx1, mz1, INK, c=0.006)
+        self._rect(mm, mx0, mh0, mx0 + 0.014, mz1, RED, c=0.0)
+        self._text(mm, '球场站位', mx0 + 0.026, (mh0 + mz1) * 0.5, 0.025, fg=WHITE, center=True)
+        self._text(mm, 'RADAR', mx1 - 0.018, (mh0 + mz1) * 0.5, 0.017, fg=(1.0, 0.50, 0.52, 0.98), align='right', center=True)
+        # top-down lavender court (isotropic meters -> aspect2d)
+        mcx = (mx0 + mx1) * 0.5
+        mcz = -0.526
+        msc = 0.0302
+        h['mm_map'] = (mcx, mcz, msc)
+
+        def _mr(wx0, wy0, wx1, wy1, col, c=0.0):
+            return self._rect(mm, mcx + wx0 * msc, mcz + wy0 * msc, mcx + wx1 * msc, mcz + wy1 * msc, col, c=c)
+
+        _mr(-4.25, -8.20, 4.25, 8.20, (0.13, 0.11, 0.19, 0.96), c=0.004)
+        _mr(-3.90, -7.85, 3.90, 7.85, (0.30, 0.21, 0.46, 1.0), c=0.003)
+        _mr(-3.05, -6.70, 3.05, 6.70, (0.49, 0.38, 0.69, 1.0), c=0.0)
+        wcol = (0.97, 0.97, 1.0, 0.94)
+        wdim = (0.95, 0.95, 1.0, 0.52)
+        lt = 0.048   # half-thickness in world meters (~1.45e-3 aspect2d)
+        # sidelines (doubles & singles)
+        for sx in (-3.05, 3.05, -2.59, 2.59):
+            _mr(sx - lt, -6.70, sx + lt, 6.70, wcol)
+        # baselines & short service lines
+        for sy in (-6.70, 6.70, -1.98, 1.98):
+            _mr(-3.05, sy - lt, 3.05, sy + lt, wcol)
+        # doubles long service lines
+        for sy in (-5.94, 5.94):
+            _mr(-3.05, sy - lt * 0.75, 3.05, sy + lt * 0.75, wdim)
+        # center service lines
+        _mr(-lt, 1.98, lt, 6.70, wcol)
+        _mr(-lt, -6.70, lt, -1.98, wcol)
+        # net bar + posts
+        _mr(-3.24, -0.14, 3.24, 0.04, (0.04, 0.03, 0.08, 0.48))
+        _mr(-3.22, -0.09, 3.22, 0.09, WHITE)
+        for px in (-3.28, 3.28):
+            _mr(px - 0.12, -0.16, px + 0.12, 0.16, (0.85, 0.87, 0.92, 1.0))
+        self._text(mm, '对手', mcx, mcz + 7.26 * msc, 0.016, fg=(0.90, 0.86, 0.98, 0.78), align='center', center=True)
+        self._text(mm, '我方', mcx, mcz - 7.30 * msc, 0.016, fg=(0.90, 0.86, 0.98, 0.78), align='center', center=True)
+
+        def _mm_disc(parent, r, col, segs=18):
+            p = Poly(parent, segs, name='mmdisc')
+            pts = [(r * math.cos(2.0 * math.pi * i / segs), r * math.sin(2.0 * math.pi * i / segs)) for i in range(segs)]
+            p.set(pts, col)
+            p.np.setTwoSided(True)
+            return p
+
+        mm_dyn = mm.attachNewNode('mm_dyn')
+        # player FOV / gaze cone (rotates around +Z via setR(-gaze_deg))
+        cone_np = mm_dyn.attachNewNode('mm_cone')
+        cone = Poly(cone_np, 11, name='mm_fov')
+        cone_r = 4.3 * msc
+        cone_pts = [(0.0, 0.0)]
+        cone_cols = [(1.0, 0.28, 0.34, 0.50)]
+        for i in range(10):
+            ang = math.radians(-52.0 + 104.0 * i / 9.0)
+            cone_pts.append((cone_r * math.sin(ang), cone_r * math.cos(ang)))
+            cone_cols.append((1.0, 0.92, 0.94, 0.11))
+        cone.set(cone_pts, cone_cols)
+        cone.np.setTwoSided(True)
+        # tiny white nose pointer inside cone
+        nose = Poly(cone_np, 3, name='mm_nose')
+        nose.set([(0.0, 0.0235), (-0.0065, 0.0135), (0.0065, 0.0135)], WHITE)
+        nose.np.setTwoSided(True)
+        cone_np.hide()
+        h['mm_cone'] = cone_np
+
+        # incoming landing ring (pulsing amber)
+        land_np = mm_dyn.attachNewNode('mm_land')
+        _mm_disc(land_np, 0.0185, (1.0, 0.84, 0.08, 0.95))
+        _mm_disc(land_np, 0.0115, (0.45, 0.34, 0.65, 0.90))
+        land_np.hide()
+        h['mm_land'] = land_np
+
+        # aim target dot (cyan)
+        aim_np = mm_dyn.attachNewNode('mm_aim')
+        _mm_disc(aim_np, 0.0130, (0.20, 0.92, 1.0, 0.92))
+        _mm_disc(aim_np, 0.0055, WHITE)
+        aim_np.hide()
+        h['mm_aim'] = aim_np
+
+        # player & opponent markers
+        mm_pl = {}
+        for key, col, big in (('P', RED, True), ('T', ORANGE, False), ('A', BLUE, False), ('B', BLUE_L, False)):
+            pn = mm_dyn.attachNewNode('mm_p_' + key)
+            r0 = 0.0155 if big else 0.0135
+            _mm_disc(pn, r0 + 0.0018, (0.05, 0.04, 0.09, 0.72))
+            _mm_disc(pn, r0, WHITE)
+            _mm_disc(pn, r0 - 0.0032, col)
+            pn.hide()
+            mm_pl[key] = pn
+        h['mm_players'] = mm_pl
+
+        # shuttlecock marker
+        sh_np = mm_dyn.attachNewNode('mm_shuttle')
+        _mm_disc(sh_np, 0.0102, (0.05, 0.04, 0.09, 0.78))
+        _mm_disc(sh_np, 0.0074, (1.0, 0.96, 0.25, 1.0))
+        sh_np.hide()
+        h['mm_shuttle'] = sh_np
+
+        # compact legend footer
+        lz = mz0 + 0.022
+        lx = mx0 + 0.032
+        for lcol, ltxt in ((RED, '你'), (BLUE, '对手'), (VOLT, '球')):
+            dn = mm.attachNewNode('mm_lg')
+            dn.setPos(lx, 0, lz)
+            _mm_disc(dn, 0.0068, lcol, segs=12)
+            self._text(mm, ltxt, lx + 0.012, lz, 0.019, fg=INK2, center=True)
+            lx += 0.024 + self._tw(ltxt, 0.019) + 0.022
+
+        h['mm_a'] = 0.0
+        h['mm_t'] = 0.0
+        mm.setAlphaScale(0.0)
+        mm.stash()
+
         # ---------------- prompt (bottom centre)
         bc = L.a['bc']
         pr = bc.attachNewNode('prompt')
@@ -1647,6 +1770,76 @@ class UI:
     def hide_hud(self):
         if self.hud is not None:
             self.L['hud'].hide(speed=6.0)
+
+    def set_minimap(self, visible, players=None, shuttle=None, landing=None, aim=None, gaze_deg=0.0):
+        """Show/update the top-down court radar (auto-enabled in first-person view)."""
+        if not visible:
+            if self.hud is not None:
+                self.hud['mm_t'] = 0.0
+            return
+        self._ensure_hud()
+        h = self.hud
+        mm = h['mm']
+        h['mm_t'] = 1.0
+        if mm.isStashed():
+            mm.unstash()
+        mcx, mcz, msc = h['mm_map']
+
+        def _pos(wx, wy):
+            cx = max(-4.10, min(4.10, float(wx)))
+            cy = max(-8.00, min(8.00, float(wy)))
+            return (mcx + cx * msc, mcz + cy * msc)
+
+        seen = set()
+        p_pos = None
+        for item in (players or ()):
+            key, _team, wx, wy = item
+            pn = h['mm_players'].get(key)
+            if pn is None:
+                continue
+            x2, z2 = _pos(wx, wy)
+            pn.setPos(x2, 0, z2)
+            pn.show()
+            seen.add(key)
+            if key == 'P':
+                p_pos = (x2, z2)
+        for key, pn in h['mm_players'].items():
+            if key not in seen:
+                pn.hide()
+
+        cone = h['mm_cone']
+        if p_pos is not None:
+            cone.setPos(p_pos[0], 0, p_pos[1])
+            cone.setR(-float(gaze_deg))
+            cone.show()
+        else:
+            cone.hide()
+
+        sh_np = h['mm_shuttle']
+        if shuttle is not None:
+            sx, sy, sz = shuttle
+            x2, z2 = _pos(sx, sy)
+            sh_np.setPos(x2, 0, z2)
+            sh_np.setScale(0.85 + min(0.70, max(0.0, float(sz)) * 0.13))
+            sh_np.show()
+        else:
+            sh_np.hide()
+
+        land_np = h['mm_land']
+        if landing is not None:
+            x2, z2 = _pos(landing[0], landing[1])
+            land_np.setPos(x2, 0, z2)
+            land_np.show()
+        else:
+            land_np.hide()
+
+        aim_np = h['mm_aim']
+        if aim is not None:
+            x2, z2 = _pos(aim[0], aim[1])
+            aim_np.setPos(x2, 0, z2)
+            aim_np.show()
+        else:
+            aim_np.hide()
 
     # ---- score (broadcast bug, poster style)
     def set_team_names(self, p_name, p_tag, a_name, a_tag, event_sub):
@@ -1984,8 +2177,8 @@ class UI:
             h['rally_pop'] = max(0.0, h['rally_pop'] - dt / 0.3)
             k = h['rally_pop']
             h['rally_num'].setScale(0.034 * (1 + 0.35 * k * k))
-        # rally / shot hint / prompt fades
-        for key, node in (('rally', h['rally']), ('shot', h['shot']), ('prompt', h['prompt'])):
+        # rally / shot hint / prompt / minimap fades
+        for key, node in (('rally', h['rally']), ('shot', h['shot']), ('prompt', h['prompt']), ('mm', h['mm'])):
             a, t = h[key + '_a'], h[key + '_t']
             if a != t:
                 a = _approach(a, t, 10.0, dt)
@@ -1997,6 +2190,8 @@ class UI:
                     node.setX(-0.04 * (1 - a))
                 if a <= 0:
                     node.stash()
+        if h['mm_t'] > 0 and not h['mm_land'].isHidden():
+            h['mm_land'].setScale(1.0 + 0.15 * math.sin(self._time * 8.0))
         if h['prompt_t'] > 0:
             pulse = 0.80 + 0.20 * (0.5 + 0.5 * math.sin(self._time * 3.2))
             h['prompt'].setAlphaScale(h['prompt_a'] * pulse)
