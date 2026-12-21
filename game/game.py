@@ -286,6 +286,16 @@ class Game(ShowBase):
     # ------------------------------------------------------------------ menu / flow
     def _enter_menu(self):
         self.state = "menu"
+        if getattr(self, "_fp_ready", False):
+            self._fp_set_head_visible(True)
+            self._fp_gaze = None
+            self._fp_eye = None
+            self._fp_fov = 104.0
+            self.camLens.setNearFar(0.2, 200)
+        self.camLens.setFov(60.0)
+        mm_fn = getattr(self.ui, "set_minimap", None)
+        if mm_fn is not None:
+            mm_fn(False)
         self.ui.hide_hud()
         self.ui.hide_end()
         self.ui.hide_pause()
@@ -394,8 +404,8 @@ class Game(ShowBase):
         fp = self.settings.get("view") != "第一人称"
         self.settings["view"] = "第一人称" if fp else "第三人称"
         self._ui_sync("view", self.settings["view"])
-        self._tag("第一人称视角" if fp else "第三人称视角", color=(1, 1, 1, 1), size="s",
-                  world=Vec3(self.player.pos.x, self.player.pos.y, 2.2), duration=0.8)
+        self.ui.shot_tag("视角：" + ("第一人称" if fp else "第三人称"), (0.0, 0.78),
+                         (0.65, 0.92, 1, 1), side="center", duration=0.95, tag_key="sys")
 
     def _ui_team_names(self, *names):
         # ui.set_team_names is provided by the UI layer once it supports doubles; optional
@@ -1637,12 +1647,14 @@ class Game(ShowBase):
         self.excite = max(0.0, self.excite - rdt * 0.5)
         self.arena.crowd_bounce(self.real_time, self.excite)
         # HUD
+        aim_pt = None
         if self.state in ("serve", "rally", "point"):
             self.ui.set_stamina(self.player.stamina, self.ai.stamina, COST["smash"], COST["jump_smash"], MAX_STAMINA)
             pend = self.player.pending
             if pend is not None and "aim" in pend and self.state == "rally":
                 shot = self._preview_shot(self.player)
-                self.fx.set_aim(Vec3(*self._aim_point(shot, pend["aim"]), 0), (0.4, 0.9, 1.0, 1))
+                aim_pt = self._aim_point(shot, pend["aim"])
+                self.fx.set_aim(Vec3(*aim_pt, 0), (0.4, 0.9, 1.0, 1))
             self.hint_timer -= rdt
             if self.hint_timer <= 0:
                 self.hint_timer = 0.12
@@ -1651,6 +1663,21 @@ class Game(ShowBase):
                 else:
                     self.ui.set_shot_hint(self._shot_hint())
         self._camera(rdt)
+        mm_fn = getattr(self.ui, "set_minimap", None)
+        if mm_fn is not None:
+            fp_on = self.settings.get("view") == "第一人称" and self.state in ("serve", "rally", "point")
+            if fp_on:
+                sh = self.shuttle
+                players = [(a.key, a.team, a.pos.x, a.pos.y) for a in self.athletes]
+                sh_pos = (sh.pos.x, sh.pos.y, sh.pos.z) if sh.state != "dead" else None
+                land = None
+                if (self.state == "rally" and sh.state == "flight" and sh.last == "A"
+                        and self.predicted_land is not None and self.predicted_land.y < 0.0):
+                    land = (self.predicted_land.x, self.predicted_land.y)
+                gaze_deg = self._fp_gaze[0] if getattr(self, "_fp_gaze", None) else 0.0
+                mm_fn(True, players=players, shuttle=sh_pos, landing=land, aim=aim_pt, gaze_deg=gaze_deg)
+            else:
+                mm_fn(False)
 
     def _shot_hint(self):
         sh = self.shuttle
@@ -1687,6 +1714,7 @@ class Game(ShowBase):
             pass
         self._fp_gaze = None
         self._fp_eye = None
+        self._fp_fov = 104.0
         self._fp_hist = []
 
     def _fp_hidden_nodes(self):
@@ -1719,44 +1747,54 @@ class Game(ShowBase):
                 n.hide(BitMask32.bit(1))
 
     def _fp_target(self):
-        """Where a real player would be looking right now."""
+        """Where a real player looks: tracks the shuttle while keeping court, net and opponent in view."""
         sh = self.shuttle
         a = self.player
         if self.state == "serve":
             if self.server == "P":
                 rec = self.receiver.pos
-                return Vec3(rec.x * 0.6, rec.y - 0.8, 1.0)
+                return Vec3(rec.x * 0.65, rec.y - 0.6, 1.10)
             srv = self.server_ath.pos
-            return Vec3(srv.x, srv.y, 1.2)
+            return Vec3(srv.x, srv.y, 1.15)
+        opps = [o for o in self.athletes if o.team == "A"]
+        lp = self.predicted_land if self.predicted_land is not None else sh.pos
+        o = min(opps, key=lambda o: (o.pos.x - lp.x) ** 2 + (o.pos.y - lp.y) ** 2)
+        opp = Vec3(o.pos.x, o.pos.y, 1.30)
         if sh.state == "flight":
             if sh.last == "P":
-                # own shot on its way: watch the opponent who will play it as much as the shuttle
-                opps = [o for o in self.athletes if o.team == "A"]
-                lp = self.predicted_land if self.predicted_land is not None else sh.pos
-                o = min(opps, key=lambda o: (o.pos.x - lp.x) ** 2 + (o.pos.y - lp.y) ** 2)
-                opp = Vec3(o.pos.x, o.pos.y, 1.4)
-                w = 0.55 if sh.pos.z > 2.5 else 0.35
-                return sh.pos * (1 - w) + opp * w
-            return sh.pos + sh.vel * 0.07
+                # own shot on its way: keep strong court/opponent awareness while watching the arc
+                w = 0.64 if sh.pos.z > 2.4 else 0.48
+                return sh.pos * (1.0 - w) + opp * w
+            # incoming shot: anchor peripheral vision on net & opponent while the ball is high/far,
+            # then focus smoothly onto the shuttle as it drops into hitting range
+            lead = sh.pos + sh.vel * 0.05
+            dist = (sh.pos - a.pos).length()
+            anchor = Vec3(opp.x * 0.65, max(1.6, opp.y * 0.72), 1.30)
+            w = 0.0
+            if sh.pos.z > 2.1 or sh.pos.y > 0.2 or dist > 4.0:
+                hi = min(1.0, max(0.0, (sh.pos.z - 2.0) / 3.8))
+                far = min(1.0, max(0.0, (dist - 3.0) / 5.5))
+                w = 0.16 + 0.18 * max(hi, far)
+            return lead * (1.0 - w) + anchor * w
         if sh.state == "dead":
-            return Vec3(sh.pos.x, sh.pos.y, 0.0)
-        return Vec3(a.pos.x * 0.3, 3.5, 1.0)
+            return Vec3(sh.pos.x * 0.65, max(0.5, sh.pos.y * 0.55), 0.7)
+        return Vec3(opp.x * 0.5, max(2.2, opp.y * 0.7), 1.15)
 
     def _fp_camera(self, rdt):
         self._fp_setup()
         self._fp_set_head_visible(False)
         c = self.player.char
         head = c.head
-        eye = head.getPos(self.render) + self.render.getRelativeVector(head, Vec3(0, 0.10, 0.10))
+        eye = head.getPos(self.render) + self.render.getRelativeVector(head, Vec3(0, 0.04, 0.14))
         if self._fp_eye is None:
             self._fp_eye = Vec3(eye)
         # eyes ride on the head but are stabilised (vestibulo-ocular reflex): smooth out jitter
         self._fp_eye += (eye - self._fp_eye) * min(1.0, rdt * 18.0)
         pos = Vec3(self._fp_eye)
-        # visual reaction latency ~80 ms: look where the shuttle was a moment ago (plus a little lead)
+        # visual reaction latency ~75 ms: look where the shuttle was a moment ago (plus a little lead)
         tgt = self._fp_target()
         self._fp_hist.append((self.real_time, Vec3(tgt)))
-        while len(self._fp_hist) > 2 and self.real_time - self._fp_hist[1][0] > 0.08:
+        while len(self._fp_hist) > 2 and self.real_time - self._fp_hist[1][0] > 0.075:
             self._fp_hist.pop(0)
         tgt = self._fp_hist[0][1]
         d = tgt - pos
@@ -1765,8 +1803,8 @@ class Game(ShowBase):
         d.normalize()
         want_h = math.degrees(math.atan2(-d.x, d.y))
         want_p = math.degrees(math.asin(max(-1.0, min(1.0, d.z))))
-        want_h = max(-110.0, min(110.0, want_h))
-        want_p = max(-50.0, min(62.0, want_p))
+        want_h = max(-80.0, min(80.0, want_h))
+        want_p = max(-32.0, min(42.0, want_p))
         if self._fp_gaze is None:
             self._fp_gaze = [want_h, want_p]
         gh, gp = self._fp_gaze
@@ -1781,10 +1819,13 @@ class Game(ShowBase):
         self._fp_gaze = [gh, gp]
         if self.shake > 0:
             self.shake = max(0.0, self.shake - rdt)
-            a = self.shake * 2.0
+            a = self.shake * 1.8
             gh += random.uniform(-a, a); gp += random.uniform(-a, a)
+        # wide first-person FOV (104° base, opening up to 112° on high clears) keeps court & opponent visible
+        want_fov = 104.0 + min(8.0, max(0.0, (gp - 8.0) * 0.28))
+        self._fp_fov += (want_fov - self._fp_fov) * min(1.0, rdt * 6.0)
         self.fov_kick = max(0.0, self.fov_kick - rdt * 4.0)
-        self.camLens.setFov(80.0 - 5.0 * math.sin(min(1.0, self.fov_kick) * math.pi))
+        self.camLens.setFov(self._fp_fov - 3.5 * math.sin(min(1.0, self.fov_kick) * math.pi))
         self.camLens.setNearFar(0.06, 200)
         self.camera.setPos(pos)
         self.camera.setHpr(gh, gp, 0)
@@ -1826,8 +1867,7 @@ class Game(ShowBase):
 
     def _menu_frame(self, rdt):
         t = self.real_time * 0.08
-        r = 15.5
-        self.camera.setPos(math.sin(t) * r, -math.cos(t) * r, 5.2 + math.sin(t * 0.7) * 1.2)
+        self.camera.setPos(math.sin(t) * 11.8, -math.cos(t) * 14.2, 6.0 + math.sin(t * 0.7) * 0.8)
         self.camera.lookAt(0, 0, 0.8)
         for a in self.athletes:
             a.vel = Vec3(0, 0, 0)
