@@ -1043,7 +1043,7 @@ PREP = {
 
 def _smooth(x):
     x = max(0.0, min(1.0, x))
-    return x * x * (3 - 2 * x)
+    return x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
 
 
 # ====================================================================== character
@@ -1582,6 +1582,9 @@ class Character:
         self._acc_lv = Vec3(0, 0, 0)
         self._prev_speed = 0.0
         self._decel_k = 0.0
+        self._head_yaw = 0.0
+        self._head_pit = 0.0
+        self._foot_pitch = {"R": 0.0, "L": 0.0}
         self._build(shirt, accent, hair, number, headband, skin, racket_variant)
         self.pose = dict(READY)
         self._ready = 0.6
@@ -2823,108 +2826,156 @@ class Character:
             self._loco_k *= max(0.0, 1.0 - dt * 15.0)
             self._clip_damp *= max(0.0, 1.0 - dt * 15.0)
             self._decel_k *= max(0.0, 1.0 - dt * 12.0)
+            self._foot_pitch["R"] *= max(0.0, 1.0 - dt * 15.0)
+            self._foot_pitch["L"] *= max(0.0, 1.0 - dt * 15.0)
             self._prev_lv = lv
             self._prev_speed = speed
         else:
             self._locomotion(p, lv, speed, dt)
         self._apply_idle(p, dt)
-        # head looks toward target
+        # head tracks target smoothly (no 1-frame snapping on state / visibility changes)
+        tyaw, tpit = 0.0, 0.0
         if self.look_target is not None and not no_loco:
             lt = self.root.getRelativePoint(self.root.getParent(), self.look_target)
-            hd = Vec3(*p["head"])
             yaw = math.degrees(math.atan2(-lt.x, max(0.3, lt.y)))
             pit = math.degrees(math.atan2(lt.z - 1.6, max(0.5, Vec3(lt.x, lt.y, 0).length())))
-            wgt = 0.35 if self.clip else 0.6
-            hd += Vec3(max(-50, min(50, yaw)) * wgt, max(-20, min(45, pit)) * 0.5, 0)
-            p["head"] = hd
+            wgt = 0.35 if self.clip else 0.62
+            tyaw = max(-50.0, min(50.0, yaw)) * wgt
+            tpit = max(-20.0, min(45.0, pit)) * 0.5
+        if dt > 0.0:
+            hr = min(1.0, dt * 10.5)
+            self._head_yaw += (tyaw - self._head_yaw) * hr
+            self._head_pit += (tpit - self._head_pit) * hr
+        if abs(self._head_yaw) > 0.05 or abs(self._head_pit) > 0.05:
+            p["head"] = Vec3(*p["head"]) + Vec3(self._head_yaw, self._head_pit, 0.0)
         self.pose = p
         self.apply_pose(p)
 
     def _locomotion(self, p, lv, speed, dt):
-        """Layer a fluid athletic run / shuffle cycle on top of the animated pose."""
-        # smoothly damped transition into/out of clips (and zero foot shuffle while airborne in jump_smash)
+        """Layer a fluid athletic walk / run / shuffle cycle on top of the animated pose."""
+        # smoothly damped transition into/out of clips:
+        # NOTE: while holding serve stance before launch, keep full lower-body footsteps (no ice-skating!)
+        serve_hold = self.clip is not None and self.clip.name in ("serve_high", "serve_short") and self.holding
         if self.clip is None:
             damp_tgt = 1.0
+        elif serve_hold:
+            damp_tgt = 0.92
         elif self.clip.name in ("cheer", "sad", "serve_high", "serve_short"):
             damp_tgt = 0.0
         elif self.clip.name == "jump_smash" and 0.06 <= self.clip_t <= 0.72:
             damp_tgt = 0.0
         else:
-            damp_tgt = 0.45
+            damp_tgt = 0.52
         if dt > 0.0:
-            drate = 14.0 if damp_tgt < self._clip_damp else 7.0
+            drate = 13.0 if damp_tgt < self._clip_damp else 7.5
             self._clip_damp += (damp_tgt - self._clip_damp) * min(1.0, dt * drate)
             # local acceleration & braking deceleration cushioning
             raw_acc = (lv - self._prev_lv) / max(dt, 1e-3)
             raw_acc.x = max(-16.0, min(16.0, raw_acc.x))
             raw_acc.y = max(-16.0, min(16.0, raw_acc.y))
-            self._acc_lv += (raw_acc - self._acc_lv) * min(1.0, dt * 8.5)
+            self._acc_lv += (raw_acc - self._acc_lv) * min(1.0, dt * 8.0)
             decel_raw = max(0.0, self._prev_speed - speed) / max(dt, 1e-3)
             decel_tgt = min(1.0, decel_raw / 12.0) if self._prev_speed > 0.7 else 0.0
-            self._decel_k += (decel_tgt - self._decel_k) * min(1.0, dt * (12.0 if decel_tgt > self._decel_k else 6.5))
+            self._decel_k += (decel_tgt - self._decel_k) * min(1.0, dt * (11.0 if decel_tgt > self._decel_k else 6.0))
             self._prev_lv = Vec3(lv)
             self._prev_speed = speed
         damp = self._clip_damp
-        k_target = min(1.0, speed / 2.2) if speed > 0.12 else 0.0
-        a = min(1.0, dt * 10.0) if dt > 0.0 else 0.0
+        k_target = min(1.0, speed / 2.0) if speed > 0.08 else 0.0
+        a = min(1.0, dt * (9.5 if k_target > self._loco_k else 7.5)) if dt > 0.0 else 0.0
         self._loco_k += (k_target - self._loco_k) * a
         k = self._loco_k
         # braking knee-bend cushioning applies smoothly even as speed reaches zero
         if self._decel_k > 0.01 and damp > 0.01:
             dk = self._decel_k * damp
-            p["drop"] = p["drop"] + 0.052 * dk
-            p["spine"] = Vec3(*p["spine"]) + Vec3(0.0, -2.5 * dk, 0.0)
-            p["chest"] = Vec3(*p["chest"]) + Vec3(0.0, -2.0 * dk, 0.0)
+            p["drop"] = p["drop"] + 0.048 * dk
+            p["spine"] = Vec3(*p["spine"]) + Vec3(0.0, -2.2 * dk, 0.0)
+            p["chest"] = Vec3(*p["chest"]) + Vec3(0.0, -1.8 * dk, 0.0)
         if k < 0.01 or damp < 0.01:
-            if k < 0.01:
+            if dt > 0.0:
+                self._foot_pitch["R"] *= max(0.0, 1.0 - dt * 12.0)
+                self._foot_pitch["L"] *= max(0.0, 1.0 - dt * 12.0)
+            if k < 0.006:
                 self.phase = 0.0
             return
-        if speed > 0.2:
-            self._loco_dir = Vec3(lv) / speed
+        if speed > 0.14:
+            want_dir = Vec3(lv) / speed
+            if dt > 0.0:
+                self._loco_dir += (want_dir - self._loco_dir) * min(1.0, dt * 11.5)
+                if self._loco_dir.lengthSquared() > 1e-5:
+                    self._loco_dir.normalize()
+            else:
+                self._loco_dir = want_dir
         d = self._loco_dir
         side = abs(d.x)
-        # stride: long when running forward/back, short athletic shuffle sideways (feet never cross)
-        amp = (0.30 * (1.0 - side) + 0.12 * side) * k * damp
-        freq = max(1.6, min(2.85, speed / max(0.12, 4.0 * max(amp, 0.08))))
+        # natural gait scaling: calm, full-stride walk at low speed -> athletic sprint at high speed
+        run_f = max(0.0, min(1.0, (speed - 2.3) / 3.2))
+        fwd_amp = (0.21 + 0.17 * run_f) * k * damp
+        lat_amp = (0.12 + 0.055 * run_f) * k * damp
+        amp = fwd_amp * (1.0 - side) + lat_amp * side
+        freq = (1.32 + 0.72 * run_f + 0.28 * side) * (0.72 + 0.28 * k)
+        freq = max(1.20, min(2.60, freq))
         self.phase += dt * freq * 2.0 * math.pi
         s0, c0 = math.sin(self.phase), math.cos(self.phase)
-        lift = (0.115 * (1.0 - side) + 0.072 * side) * k * damp
-        offR = Vec3(d.x * amp * s0, d.y * amp * s0, max(0.0, c0) * lift)
-        offL = Vec3(-d.x * amp * s0, -d.y * amp * s0, max(0.0, -c0) * lift)
-        p["fR"] = Vec3(p["fR"]) + offR
-        p["fL"] = Vec3(p["fL"]) + offL
-        p["drop"] = p["drop"] + (0.032 * abs(s0) + 0.028) * k * damp
-        # moving back: open hips side-on (chasse to rear court)
-        back = max(0.0, min(1.0, (-d.y - 0.3) / 0.5)) * k * damp
-        turn = -32.0 * back * (1.0 if d.x >= -0.3 else -0.6)
+        # asymmetric natural stride sweep + smooth knee lift + heel-to-toe ankle articulation
+        lift = ((0.088 + 0.052 * run_f) * (1.0 - side) + (0.062 + 0.022 * run_f) * side) * k * damp
+        ankle_w = k * damp * (1.0 - 0.55 * side)
+        for key, ph in (("R", self.phase), ("L", self.phase + math.pi)):
+            sp_ = math.sin(ph)
+            cp_ = math.cos(ph)
+            sweep = sp_ + 0.11 * math.sin(2.0 * ph)
+            swing = max(0.0, cp_)
+            z_lift = (swing ** 0.85) * lift
+            off = Vec3(d.x * amp * sweep, d.y * amp * sweep, z_lift)
+            p["f" + key] = Vec3(p["f" + key]) + off
+            # heel-strike dorsiflexion (+) as foot swings forward, toe push-off (-) behind body
+            heel_up = max(0.0, sp_) * max(0.0, cp_ + 0.35) * 14.0
+            toe_push = max(0.0, -sp_) * max(0.0, -cp_ + 0.45) * 21.0
+            tgt_fp = (heel_up - toe_push) * ankle_w
+            if dt > 0.0:
+                self._foot_pitch[key] += (tgt_fp - self._foot_pitch[key]) * min(1.0, dt * 16.0)
+            else:
+                self._foot_pitch[key] = tgt_fp
+        # smooth C2 double-frequency vertical bounce (zero V-cusp bobbing) + pelvic lateral weight shift
+        bounce = 0.5 * (1.0 - math.cos(2.0 * self.phase - 0.35))
+        p["drop"] = p["drop"] + (0.026 * bounce + 0.018 + 0.014 * run_f) * k * damp
+        wshift = -0.024 * s0 * k * damp * (1.0 - 0.45 * side)
+        p["hp"] = Vec3(p["hp"]) + Vec3(wshift, 0.008 * bounce * k * damp, 0.0)
+        # moving back: open hips side-on (chasse to rear court); gentler during serve positioning
+        back_w = 0.35 if serve_hold else 1.0
+        back = max(0.0, min(1.0, (-d.y - 0.3) / 0.5)) * k * damp * back_w
+        turn = -30.0 * back * (1.0 if d.x >= -0.3 else -0.6)
         # smooth forward/lateral acceleration tilt + rhythmic shoulder-hip counter-rotation
-        lean_p = max(-15.0, min(13.0, -lv.y * 2.3 - self._acc_lv.y * 0.55)) * damp
-        lean_r = max(-13.0, min(13.0, lv.x * 1.8 + self._acc_lv.x * 0.45)) * damp
-        twist = 6.2 * s0 * k * (1.0 - 0.65 * side) * damp
+        lean_scale = 0.45 if serve_hold else 1.0
+        lean_p = max(-14.0, min(12.0, -lv.y * 2.1 - self._acc_lv.y * 0.48)) * damp * lean_scale
+        lean_r = max(-12.0, min(12.0, lv.x * 1.65 + self._acc_lv.x * 0.40)) * damp * lean_scale
+        twist = (7.4 + 2.4 * run_f) * s0 * k * (1.0 - 0.62 * side) * damp * (0.45 if serve_hold else 1.0)
+        hip_roll = -2.5 * s0 * k * damp * (1.0 - 0.4 * side)
         pel = Vec3(*p["pelvis"])
-        pel += Vec3(turn + twist, lean_p * 0.55, lean_r * 0.55 - 1.4 * c0 * k * damp)
+        pel += Vec3(turn + twist, lean_p * 0.52, lean_r * 0.50 + hip_roll)
         p["pelvis"] = pel
-        p["yR"] = p["yR"] + turn * 1.2
-        p["yL"] = p["yL"] + turn * 0.8
+        p["yR"] = p["yR"] + turn * 1.15
+        p["yL"] = p["yL"] + turn * 0.80
         sp = Vec3(*p["spine"])
-        sp += Vec3(-twist * 0.40, lean_p * 0.25, lean_r * 0.20)
+        sp += Vec3(-twist * 0.45, lean_p * 0.25, lean_r * 0.22 - hip_roll * 0.45)
         p["spine"] = sp
         ch_ = Vec3(*p["chest"])
-        ch_ += Vec3(-twist * 0.78, lean_p * 0.28, lean_r * 0.25 + 1.6 * c0 * k * damp)
+        ch_ += Vec3(-twist * 0.88, lean_p * 0.26, lean_r * 0.24 - hip_roll * 0.70)
         p["chest"] = ch_
-        # head counter-stabilizes tilt slightly so gaze stays steady
-        p["head"] = Vec3(*p["head"]) + Vec3(twist * 0.25, -lean_p * 0.32, -lean_r * 0.25)
+        # head counter-stabilizes tilt smoothly so gaze stays steady
+        p["head"] = Vec3(*p["head"]) + Vec3(twist * 0.32, -lean_p * 0.36, -lean_r * 0.28)
+        # upper arms: keep steady when holding the shuttle in serve stance, swing fluidly during normal movement
+        arm_w = 0.08 if serve_hold else 1.0
         # left arm swings naturally opposite to left leg (and balances outward on lateral shuffle)
-        p["hL"] = Vec3(p["hL"]) + Vec3(-0.045 * d.x * k * damp,
-                                       0.17 * s0 * k * (1.0 - 0.55 * side) * damp,
-                                       0.042 * abs(s0) * k * damp)
-        # organic racket-arm balance sway during free movement (stays ready in front, never glued rigid)
+        p["hL"] = Vec3(p["hL"]) + Vec3(-0.048 * d.x * k * damp * arm_w,
+                                       (0.18 + 0.07 * run_f) * s0 * k * (1.0 - 0.52 * side) * damp * arm_w,
+                                       (0.038 * bounce + 0.014 * run_f) * k * damp * arm_w)
+        # organic racket-arm balance sway during free movement (stays poised in front, never stiff)
         free_arm = (1.0 if self.clip is None else 0.0) * k * damp
         if free_arm > 0.01:
-            p["hR"] = Vec3(p["hR"]) + Vec3(-0.026 * d.x * free_arm - 0.018 * s0 * free_arm,
-                                           -0.052 * s0 * (1.0 - 0.5 * side) * free_arm,
-                                           0.024 * abs(c0) * free_arm)
-            p["rD"] = Vec3(p["rD"]) + Vec3(0.065 * d.x * free_arm - 0.048 * s0 * free_arm,
+            p["hR"] = Vec3(p["hR"]) + Vec3(-0.028 * d.x * free_arm - 0.020 * s0 * free_arm,
+                                           -(0.056 + 0.028 * run_f) * s0 * (1.0 - 0.48 * side) * free_arm,
+                                           0.024 * bounce * free_arm)
+            p["rD"] = Vec3(p["rD"]) + Vec3(0.068 * d.x * free_arm - 0.052 * s0 * free_arm,
                                            0.055 * d.y * free_arm + 0.036 * c0 * free_arm,
                                            0.0)
 
@@ -2999,7 +3050,8 @@ class Character:
             th.setQuat(q)
             self.shin[side].setHpr(0, ang, 0)
             lifted = tgt_root.z - ANKLE_H - heel - max(0.0, jump * 0.6)
-            toe = -min(35.0, heel * 420.0) - min(14.0, max(0.0, lifted) * 90.0) - air_toe - 122.0 * behind
+            fp_ang = self._foot_pitch.get(side, 0.0) * (1.0 - prone)
+            toe = fp_ang - min(35.0, heel * 420.0) - min(12.0, max(0.0, lifted) * 75.0) - air_toe - 122.0 * behind
             self.foot[side].setHpr(self.root, Vec3(yaw, toe, 0))
 
     # positions (world helpers)

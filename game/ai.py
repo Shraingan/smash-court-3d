@@ -43,6 +43,7 @@ class AIController:
         self.in_smash = False
         self.in_jump_smash = False
         self.in_speed = 0.0
+        self.in_power = 0.0
         self.base = Vec3(0, 3.6, 0)
 
     # ---- adaptive difficulty: keep the score close
@@ -86,6 +87,7 @@ class AIController:
             self.in_smash = False
             self.in_jump_smash = False
             self.in_speed = 0.0
+            self.in_power = 0.0
             if getattr(w, "server_ath", None) is me and sh.state == "held":
                 if self.serve_timer is None:
                     self.serve_timer = random.uniform(0.9, 1.6)
@@ -121,6 +123,7 @@ class AIController:
             self.in_smash = False
             self.in_jump_smash = False
             self.in_speed = 0.0
+            self.in_power = 0.0
             tgt = Vec3(self.base)
             land = _L(w.predicted_land, s) if w.predicted_land is not None else None
             if land is not None:
@@ -135,27 +138,41 @@ class AIController:
             self.in_speed = sh.vel.length()
             self.in_smash = shot_kind in ("smash", "jump_smash") and self.in_speed >= 15.0
             self.in_jump_smash = self.in_smash and shot_kind == "jump_smash"
+            charge = float(getattr(w, "last_charge", 0.0)) if self.in_smash else 0.0
+            sp_f = max(0.0, min(1.0, (self.in_speed - 52.0) / 56.0))
+            self.in_power = (max(0.0, min(1.0, 0.55 * sp_f + 0.45 * charge + (0.18 if self.in_jump_smash else 0.0)))
+                             if self.in_smash else 0.0)
             self.react_timer = self.p["react"] * random.uniform(0.8, 1.25)
             if self.in_smash:
                 anticip = self.p["anticip"]
-                heavy = self.in_speed >= 78.0 or self.in_jump_smash
-                extra = (0.06 + 0.08 * (1.0 - anticip)) if heavy else (0.02 + 0.05 * (1.0 - anticip))
-                self.react_timer = min(self.react_timer + extra, 0.20 + 0.24 * (1.0 - anticip))
+                pw = self.in_power
+                if pw < 0.35:
+                    # uncharged / light smash: sharp defensive reflex so rallies stay lively
+                    self.react_timer = self.p["react"] * (0.40 + 0.34 * (pw / 0.35)) * random.uniform(0.85, 1.10)
+                elif pw < 0.72:
+                    # medium-charge smash: moderate pressure
+                    f = (pw - 0.35) / 0.37
+                    self.react_timer = self.p["react"] * (0.86 + 0.24 * f) + (0.015 + 0.04 * f) * (1.0 - anticip)
+                else:
+                    # full-charge heavy smash / jump smash: explosive put-away punch
+                    extra = 0.065 + 0.085 * (1.0 - anticip)
+                    self.react_timer = min(self.react_timer + extra, 0.21 + 0.24 * (1.0 - anticip))
             self.plan = None
             self.swung = False
             self.dive_tried = False
             self.leaving = False
         if self.react_timer > 0:
             self.react_timer -= dt
-            if self.in_smash:
-                # realistic human freeze / split-step while visually reading smash direction
+            if self.in_smash and self.in_power >= 0.40:
+                # realistic human freeze / split-step while visually reading heavy smash direction
                 return Vec3(0, 0, 0)
-            # anticipation: mild drift toward the expected area on non-smash shots
+            # anticipation: mild drift toward the expected area (lighter on uncharged smashes)
             land = _L(w.predicted_land, s) if w.predicted_land is not None else None
             if land is not None and land.y > 0:
                 guess = Vec3(land.x * 0.6, min(5.5, max(1.0, land.y)), 0)
                 v = self._goto(pos, guess, dt, slow=False)
-                return v * self.p["anticip"] * 0.38
+                scale = 0.24 if self.in_smash else 0.38
+                return v * self.p["anticip"] * scale
             return Vec3(0, 0, 0)
         if self.leaving:
             return self._goto(pos, Vec3(pos.x, pos.y, 0), dt, slow=True)
@@ -166,18 +183,27 @@ class AIController:
         plan = self.plan
         tleft = plan["t"] - w.sim_time
         # diving save when a low incoming shot is slightly out of normal running reach
-        t_dive_min = 0.14 if self.in_smash else 0.08
+        pw = self.in_power if self.in_smash else 0.0
+        t_dive_min = (0.09 if pw < 0.35 else (0.12 if pw < 0.72 else 0.15)) if self.in_smash else 0.08
         if (not self.swung and not self.dive_tried and me.dive is None and me.dive_cd <= 0
-                and me.stamina >= w.DIVE_COST and t_dive_min <= tleft <= 0.36):
+                and me.stamina >= w.DIVE_COST and t_dive_min <= tleft <= 0.38):
             cp = plan["contact"]
             dist = math.hypot(cp.x - pos.x, cp.y - pos.y)
-            dmin, dmax = (1.15, 1.90) if self.in_smash else (1.30, 2.35)
-            if cp.z <= 1.15 and dmin <= dist <= dmax and (plan["slack"] < -0.04 or dist > 1.65):
+            if self.in_smash:
+                dmax = 2.25 if pw < 0.35 else (2.00 if pw < 0.72 else 1.85)
+                dmin = 1.12
+            else:
+                dmin, dmax = 1.30, 2.35
+            if cp.z <= 1.20 and dmin <= dist <= dmax and (plan["slack"] < -0.03 or dist > 1.62):
                 self.dive_tried = True
                 anticip = self.p["anticip"]
                 if self.in_smash:
-                    heavy_dive = self.in_speed >= 80.0 or self.in_jump_smash
-                    dive_p = (0.04 + 0.12 * anticip) if heavy_dive else (0.12 + 0.24 * anticip)
+                    if pw < 0.35:
+                        dive_p = 0.44 + 0.36 * anticip
+                    elif pw < 0.72:
+                        dive_p = 0.22 + 0.26 * anticip
+                    else:
+                        dive_p = 0.04 + 0.10 * anticip
                 else:
                     dive_p = 0.22 + 0.42 * anticip
                 if random.random() < dive_p:
@@ -194,6 +220,9 @@ class AIController:
         d = Vec3(tgt.x - pos.x, tgt.y - pos.y, 0)
         dist = d.length()
         vmax = self.p["speed"] * (0.55 if slow else 1.0)
+        if not slow and self.in_smash and self.in_power < 0.65:
+            # defensive reflex burst against non-heavy smashes
+            vmax *= 1.0 + 0.15 * (1.0 - self.in_power / 0.65)
         if dist < 0.04:
             return Vec3(0, 0, 0)
         sp = min(vmax, dist * 7.0)
@@ -222,6 +251,8 @@ class AIController:
         best = None
         fallback = None
         speed = self.p["speed"]
+        if self.in_smash and self.in_power < 0.65:
+            speed *= 1.0 + 0.15 * (1.0 - self.in_power / 0.65)
         zmin = 0.16 if self.in_smash else 0.25
         tmin = 0.02 if self.in_smash else 0.05
         for (t_abs, p, v) in path:
@@ -250,11 +281,10 @@ class AIController:
         pick = best[1] if best else (fallback[1] if fallback else None)
         if pick is None:
             return None
-        # misjudgement error (larger against fast / heavy smashes)
+        # misjudgement error (accurate on light smashes, rattled on heavy / jump smashes)
         e = self.p["err"] * 0.25
         if self.in_smash:
-            heavy = self.in_speed >= 78.0 or self.in_jump_smash
-            e *= 1.7 if heavy else 1.35
+            e *= 1.02 + 0.74 * (self.in_power ** 1.35)
         pick["stand"] += Vec3(random.gauss(0, e), random.gauss(0, e), 0)
         pick["kind"] = self._decide(pick, w)
         pick["windup"] = w.clip_contact_time(pick["kind"], pick["z"])
@@ -313,17 +343,20 @@ class AIController:
         plan = self.plan or {}
         slack = plan.get("slack", 0.3)
         vin = plan.get("vin", 8.0)
-        pressure = 0.30 * max(0.0, min(1.0, (0.25 - slack) / 0.4)) + 0.22 * max(0.0, min(1.0, (vin - 10.0) / 14.0))
+        pw = self.in_power if self.in_smash else 0.0
+        vin_w = (0.07 + 0.15 * pw) if self.in_smash else 0.22
+        slack_w = (0.18 + 0.12 * pw) if self.in_smash else 0.28
+        pressure = slack_w * max(0.0, min(1.0, (0.24 - slack) / 0.4)) + vin_w * max(0.0, min(1.0, (vin - 10.0) / 14.0))
         if plan.get("side") == "bh":
             pressure += 0.04
         if self.me.stamina < 15:
             pressure += 0.05
         anticip = self.p.get("anticip", 0.45)
-        p_err = self.p["mistake"] + pressure * (1.25 - 0.5 * anticip)
-        sf = 0.0
+        p_err = self.p["mistake"] + pressure * (1.20 - 0.5 * anticip)
         if self.in_smash:
-            sf = max(0.0, min(1.0, (self.in_speed - 52.0) / 58.0))
-            smash_pressure = min(0.38, 0.18 + 0.18 * sf + (0.04 if self.in_jump_smash else 0.0))
+            # light uncharged smash: low extra fault rate -> AI lifts/blocks back reliably
+            # heavy charged / jump smash: high forced-error pressure -> decisive winner!
+            smash_pressure = min(0.42, 0.03 + 0.36 * (pw ** 1.45) + (0.05 if (self.in_jump_smash and pw >= 0.60) else 0.0))
             p_err += smash_pressure * (1.15 - 0.35 * anticip)
         p_err = min(0.88, p_err)
         if random.random() < p_err:
@@ -353,15 +386,15 @@ class AIController:
             ty = min(ty, 1.6)
         err = self.p["err"]
         if self.in_smash:
-            err *= 1.25 + 0.35 * sf
+            err *= 1.05 + 0.52 * pw
             if self.fault is None and shot in ("clear", "lift", "push", "drive"):
-                weak_p = min(0.85, (0.28 + 0.42 * sf + (0.10 if self.in_jump_smash else 0.0)) * (1.15 - 0.35 * anticip))
+                weak_p = min(0.85, (0.10 + 0.62 * (pw ** 1.35) + (0.10 if (self.in_jump_smash and pw >= 0.60) else 0.0)) * (1.15 - 0.35 * anticip))
                 if random.random() < weak_p:
                     # weak defensive pop-up into mid-court for an easy put-away
                     ty = random.uniform(2.5, 3.9)
                     tx *= 0.65
                 elif shot in ("clear", "lift", "push"):
-                    ty -= random.uniform(0.25, 0.75) * (0.4 + 0.6 * sf)
+                    ty -= random.uniform(0.18, 0.72) * (0.25 + 0.75 * pw)
         if random.random() < self.p["mistake"]:
             err *= 2.6
         if self.me.stamina < 15:

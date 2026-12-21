@@ -123,6 +123,29 @@ class Effects:
         self.foot_rings = {}
         # smash charge: arc meter at the feet + glow on the racket head
         self.charge_nodes = {}
+        # first-person floor path guide (high-contrast stepping discs + landing vertical column)
+        self.fp_dots = []
+        for i in range(8):
+            d = M.quad(0.42, 0.42, (1.0, 0.92, 0.22, 0.92), f"fpg_{i}")
+            d.reparentTo(self.render)
+            d.setTexture(self.blob_tex)
+            d.setTransparency(TransparencyAttrib.MAlpha)
+            d.setDepthWrite(False)
+            d.setBin("fixed", 7)
+            S.unlit(d)
+            d.hide()
+            self.fp_dots.append(d)
+        self.fp_beacon = M.quad(0.65, 1.10, (1.0, 0.88, 0.24, 0.52), "fp_beacon")
+        self.fp_beacon.reparentTo(self.render)
+        self.fp_beacon.setTexture(self.glow_tex)
+        self.fp_beacon.setP(-90)
+        self.fp_beacon.setBillboardAxis()
+        self.fp_beacon.setTransparency(TransparencyAttrib.MAlpha)
+        self.fp_beacon.setAttrib(ColorBlendAttrib.make(ColorBlendAttrib.MAdd, ColorBlendAttrib.OIncomingAlpha, ColorBlendAttrib.OOne))
+        self.fp_beacon.setDepthWrite(False)
+        self.fp_beacon.setBin("fixed", 8)
+        S.unlit(self.fp_beacon)
+        self.fp_beacon.hide()
 
     def foot_ring(self, key, color):
         r = M.quad(1.1, 1.1, color, "fring")
@@ -263,3 +286,39 @@ class Effects:
         self.marker.show()
         self.marker.setPos(pos.x, pos.y, 0.01)
         self.marker.setScale(0.85 + 0.12 * math.sin(t * 10))
+
+    def set_fp_guide(self, start_pos, target_pos, t, visible=True):
+        """In-world glowing floor path + subtle landing beacon so FPV players clearly see where to run."""
+        if not visible or start_pos is None or target_pos is None:
+            for d in self.fp_dots:
+                d.hide()
+            self.fp_beacon.hide()
+            return
+        dx = target_pos.x - start_pos.x
+        dy = target_pos.y - start_pos.y
+        dist = math.hypot(dx, dy)
+        # subtle vertical landing light column so the landing zone stays visible in peripheral vision
+        self.fp_beacon.show()
+        self.fp_beacon.setPos(target_pos.x, target_pos.y, 0.45)
+        pulse = 0.88 + 0.16 * math.sin(t * 7.5)
+        self.fp_beacon.setScale(pulse, 1.0, pulse)
+        if dist < 0.70:
+            for d in self.fp_dots:
+                d.hide()
+            return
+        n = len(self.fp_dots)
+        # animated dots flowing from player's feet -> landing ring along the lavender court floor
+        flow = (t * 1.55) % 1.0
+        for i, d in enumerate(self.fp_dots):
+            f = (i + flow) / n
+            if f < 0.12 or f > 0.94:
+                d.hide()
+                continue
+            px = start_pos.x + dx * f
+            py = start_pos.y + dy * f
+            d.show()
+            d.setPos(px, py, 0.018)
+            sc = 0.78 + 0.55 * f
+            al = 0.55 + 0.42 * math.sin(math.pi * f)
+            d.setScale(sc)
+            d.setColorScale(1.0, 0.94, 0.28, al)

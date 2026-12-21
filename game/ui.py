@@ -1587,19 +1587,20 @@ class UI:
         mm = tr.attachNewNode('minimap')
         mm.setTransparency(TransparencyAttrib.MAlpha)
         h['mm'] = mm
-        mx0, mx1 = -0.382, -0.075
-        mz0, mz1 = -0.822, -0.205
+        mx0, mx1 = -0.445, -0.075
+        mz0, mz1 = -0.935, -0.195
         Card(mm, mx0, mz0, mx1, mz1, col=_vgrad(WHITE, (0.95, 0.955, 0.968, 1)), shadow=0.30, c=0.008)
         # header strip
-        mh0 = mz1 - 0.055
+        mh0 = mz1 - 0.056
         self._rect(mm, mx0, mh0, mx1, mz1, INK, c=0.006)
-        self._rect(mm, mx0, mh0, mx0 + 0.014, mz1, RED, c=0.0)
-        self._text(mm, '球场站位', mx0 + 0.026, (mh0 + mz1) * 0.5, 0.025, fg=WHITE, center=True)
-        self._text(mm, 'RADAR', mx1 - 0.018, (mh0 + mz1) * 0.5, 0.017, fg=(1.0, 0.50, 0.52, 0.98), align='right', center=True)
+        self._rect(mm, mx0, mh0, mx0 + 0.015, mz1, RED, c=0.0)
+        self._text(mm, '球场站位', mx0 + 0.028, (mh0 + mz1) * 0.5, 0.026, fg=WHITE, center=True)
+        h['mm_zone'] = self._text(mm, '中场', mx1 - 0.018, (mh0 + mz1) * 0.5, 0.021, fg=(1.0, 0.84, 0.32, 1.0),
+                                  align='right', center=True)
         # top-down lavender court (isotropic meters -> aspect2d)
         mcx = (mx0 + mx1) * 0.5
-        mcz = -0.526
-        msc = 0.0302
+        mcz = -0.576
+        msc = 0.0365
         h['mm_map'] = (mcx, mcz, msc)
 
         def _mr(wx0, wy0, wx1, wy1, col, c=0.0):
@@ -1639,21 +1640,27 @@ class UI:
             return p
 
         mm_dyn = mm.attachNewNode('mm_dyn')
+        # golden path connector from player -> incoming landing spot
+        path_poly = Poly(mm_dyn, 4, name='mm_path')
+        path_poly.set([(0, 0), (0, 0), (0, 0), (0, 0)], (1.0, 0.88, 0.24, 0.78))
+        path_poly.np.setTwoSided(True)
+        path_poly.np.hide()
+        h['mm_path'] = path_poly
         # player FOV / gaze cone (rotates around +Z via setR(-gaze_deg))
         cone_np = mm_dyn.attachNewNode('mm_cone')
         cone = Poly(cone_np, 11, name='mm_fov')
-        cone_r = 4.3 * msc
+        cone_r = 4.6 * msc
         cone_pts = [(0.0, 0.0)]
-        cone_cols = [(1.0, 0.28, 0.34, 0.50)]
+        cone_cols = [(1.0, 0.28, 0.34, 0.52)]
         for i in range(10):
-            ang = math.radians(-52.0 + 104.0 * i / 9.0)
+            ang = math.radians(-56.0 + 112.0 * i / 9.0)
             cone_pts.append((cone_r * math.sin(ang), cone_r * math.cos(ang)))
-            cone_cols.append((1.0, 0.92, 0.94, 0.11))
+            cone_cols.append((1.0, 0.92, 0.94, 0.12))
         cone.set(cone_pts, cone_cols)
         cone.np.setTwoSided(True)
         # tiny white nose pointer inside cone
         nose = Poly(cone_np, 3, name='mm_nose')
-        nose.set([(0.0, 0.0235), (-0.0065, 0.0135), (0.0065, 0.0135)], WHITE)
+        nose.set([(0.0, 0.0265), (-0.0072, 0.0155), (0.0072, 0.0155)], WHITE)
         nose.np.setTwoSided(True)
         cone_np.hide()
         h['mm_cone'] = cone_np
@@ -1792,6 +1799,7 @@ class UI:
 
         seen = set()
         p_pos = None
+        p_world = None
         for item in (players or ()):
             key, _team, wx, wy = item
             pn = h['mm_players'].get(key)
@@ -1803,9 +1811,26 @@ class UI:
             seen.add(key)
             if key == 'P':
                 p_pos = (x2, z2)
+                p_world = (float(wx), float(wy))
         for key, pn in h['mm_players'].items():
             if key not in seen:
                 pn.hide()
+
+        if p_world is not None and 'mm_zone' in h:
+            px, py = p_world
+            lr = '左' if px < -0.75 else ('右' if px > 0.75 else '中')
+            fb = '网前' if py > -2.3 else ('后场' if py < -4.9 else '中场')
+            if py < -6.0:
+                zone = '近底线!'
+                zcol = RED_L
+            elif abs(px) > 2.35:
+                zone = ('左' if px < 0 else '右') + '边线!'
+                zcol = RED_L
+            else:
+                zone = (lr + fb) if not (lr == '中' and fb == '中场') else '中心位'
+                zcol = (1.0, 0.86, 0.34, 1.0)
+            self._st(h['mm_zone'], zone)
+            self._sf(h['mm_zone'], zcol)
 
         cone = h['mm_cone']
         if p_pos is not None:
@@ -1826,12 +1851,35 @@ class UI:
             sh_np.hide()
 
         land_np = h['mm_land']
+        path_poly = h.get('mm_path')
         if landing is not None:
-            x2, z2 = _pos(landing[0], landing[1])
-            land_np.setPos(x2, 0, z2)
+            lx2, lz2 = _pos(landing[0], landing[1])
+            land_np.setPos(lx2, 0, lz2)
             land_np.show()
+            if path_poly is not None and p_pos is not None:
+                dx = lx2 - p_pos[0]
+                dz = lz2 - p_pos[1]
+                d = math.hypot(dx, dz)
+                if d > 0.020:
+                    nx, nz = -dz / d * 0.0042, dx / d * 0.0042
+                    path_poly.set([
+                        (p_pos[0] + nx, p_pos[1] + nz),
+                        (p_pos[0] - nx, p_pos[1] - nz),
+                        (lx2 - nx, lz2 - nz),
+                        (lx2 + nx, lz2 + nz),
+                    ], [
+                        (1.0, 0.90, 0.30, 0.25),
+                        (1.0, 0.90, 0.30, 0.25),
+                        (1.0, 0.86, 0.14, 0.88),
+                        (1.0, 0.86, 0.14, 0.88),
+                    ])
+                    path_poly.np.show()
+                else:
+                    path_poly.np.hide()
         else:
             land_np.hide()
+            if path_poly is not None:
+                path_poly.np.hide()
 
         aim_np = h['mm_aim']
         if aim is not None:
