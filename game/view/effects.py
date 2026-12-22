@@ -2,7 +2,7 @@
 import math
 from panda3d.core import (GeomVertexFormat, GeomVertexData, GeomVertexWriter, Geom, GeomTristrips, GeomNode,
                           NodePath, Vec3, TransparencyAttrib, ColorBlendAttrib, PNMImage, Texture, SamplerState)
-from . import meshes as M
+from ..models import primitives as M
 from . import shaders as S
 
 

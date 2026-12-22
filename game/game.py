@@ -2,20 +2,20 @@
 import math
 import os
 import random
-import sys
 
 from direct.showbase.ShowBase import ShowBase
 from panda3d.core import (Vec3, Point3, Point2, DirectionalLight, KeyboardButton, WindowProperties, OrthographicLens,
-                          AntialiasAttrib, Filename, TransparencyAttrib, ClockObject)
+                          AntialiasAttrib, TransparencyAttrib, ClockObject)
 
-from . import physics as PH
-from . import shaders as S
-from . import meshes as M
+from .sim import physics as PH
+from .view import shaders as S
+from .models import primitives as M
+from .models.shuttle import make_shuttle
 from .arena import Arena
-from .character import Character, CLIPS, measure_contact_offsets
-from .effects import Effects, Ribbon
-from .ai import AIController
-from .doubles import TeamBrain
+from .anim.character import Character, measure_contact_offsets
+from .anim.clips import CLIPS
+from .view.effects import Effects, Ribbon
+from .ai import AIController, TeamBrain
 
 TIME_SCALE = 0.80
 PHYS_DT = 1.0 / 120.0
@@ -42,7 +42,7 @@ K = KeyboardButton
 
 class Shuttle:
     def __init__(self, render):
-        self.np = M.make_shuttle()
+        self.np = make_shuttle()
         self.np.reparentTo(render)
         S.glossy(self.np, 30, 0.3)
         self.glow = None
@@ -96,7 +96,7 @@ class Game(ShowBase):
         from .ui import UI, load_font
         self.font = load_font(self.loader)
         try:
-            from .sound import Sound
+            from .audio.sound import Sound
             self.sound = Sound(self.loader, os.path.join(self.data_dir, "sounds"))
         except Exception as e:  # pragma: no cover
             print("sound disabled:", e)

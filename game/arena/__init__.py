@@ -1,8 +1,8 @@
 """Grand Tournament Stadium: lavender court mat, grand championship arena, animated crowd, officials."""
-from . import arena_court as _court
-from . import arena_arch as _arch
-from . import arena_crowd as _crowd
-from . import arena_officials as _officials
+from . import court as _court
+from . import architecture as _arch
+from . import crowd as _crowd
+from . import officials as _officials
 
 COURT_MARGIN = _court.COURT_MARGIN
 MAT_W = _court.MAT_W

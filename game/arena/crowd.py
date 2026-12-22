@@ -14,10 +14,8 @@ Inside each stand node (setPos(*pos), setH(h)):
 
 import array
 import math
-import os
 import random
 import struct
-import sys
 
 from panda3d.core import (
     ColorBlendAttrib,
@@ -36,15 +34,8 @@ from panda3d.core import (
     Vec3,
 )
 
-try:
-    from . import meshes as M
-    from . import shaders as S
-except ImportError:
-    _game_root = r"e:\桌面\羽毛球-gemini"
-    if os.path.isdir(_game_root) and _game_root not in sys.path:
-        sys.path.insert(0, _game_root)
-    from game import meshes as M
-    from game import shaders as S
+from ..models import primitives as M
+from ..view import shaders as S
 
 
 # ---------------------------------------------------------------------------

@@ -3,8 +3,6 @@ import math
 from panda3d.core import (
     PNMImage,
     LColorf,
-    Texture,
-    SamplerState,
     NodePath,
     Vec3,
     TextNode,
@@ -16,9 +14,10 @@ from panda3d.core import (
     GeomTriangles,
     GeomNode,
 )
-from . import meshes as M
-from . import shaders as S
-from .physics import HALF_L, HALF_W, HALF_W_D, SHORT_LINE, NET_H, NET_POST_H
+from ..models import primitives as M
+from ..view import shaders as S
+from ..sim.physics import HALF_L, HALF_W, HALF_W_D, SHORT_LINE, NET_H, NET_POST_H
+from .common import tex_from
 
 COURT_MARGIN = 0.95
 MAT_W = HALF_W_D * 2 + COURT_MARGIN * 2
@@ -28,21 +27,6 @@ NET_ROWS = 6
 
 
 # ---------------------------------------------------------------- texture helpers
-def _tex_from(img, name, repeat=False, aniso=8):
-    t = Texture(name)
-    t.load(img)
-    t.setMinfilter(SamplerState.FT_linear_mipmap_linear)
-    t.setMagfilter(SamplerState.FT_linear)
-    t.setAnisotropicDegree(aniso)
-    if repeat:
-        t.setWrapU(SamplerState.WM_repeat)
-        t.setWrapV(SamplerState.WM_repeat)
-    else:
-        t.setWrapU(SamplerState.WM_clamp)
-        t.setWrapV(SamplerState.WM_clamp)
-    return t
-
-
 def _noise_blend_layers(img, layers, half_res=True):
     """Blend one or more (scale, opacity, seed, tint) Perlin micro-grain passes into img.
     When half_res is True, noise is generated at min(512, W//2) x min(1024, H//2),
@@ -84,7 +68,7 @@ def grad_texture(top, bottom, h=256):
         c = [top[i] * (1.0 - f) + bottom[i] * f for i in range(3)]
         for x in range(4):
             img.setXel(x, y, *c)
-    return _tex_from(img, "grad")
+    return tex_from(img, "grad")
 
 
 # ---------------------------------------------------------------- court & floor textures
@@ -204,7 +188,7 @@ def court_texture():
         y0, y1 = sorted((sy * SHORT_LINE, sy * HALF_L))
         fill_rect(white, -hlw, y0, hlw, y1)
 
-    return _tex_from(img, "court", repeat=False, aniso=16)
+    return tex_from(img, "court", repeat=False, aniso=16)
 
 
 def floor_texture():
@@ -232,7 +216,7 @@ def floor_texture():
         for x in (offset, (offset + 256) % S_TEX):
             img.copySubImage(seam_v, x, y)
 
-    return _tex_from(img, "floor", repeat=True, aniso=16)
+    return tex_from(img, "floor", repeat=True, aniso=16)
 
 
 # ---------------------------------------------------------------- geometry helpers
@@ -450,7 +434,7 @@ def net_texture():
     for y in range(0, H, cell):
         for x in range(0, W, cell):
             img.copySubImage(knot, max(0, x - 1), max(0, y - 1))
-    return _tex_from(img, "net", repeat=True, aniso=16)
+    return tex_from(img, "net", repeat=True, aniso=16)
 
 
 def _net_top(x):
@@ -800,7 +784,7 @@ __all__ = [
     "MAT_L",
     "NET_COLS",
     "NET_ROWS",
-    "_tex_from",
+    "tex_from",
     "grad_texture",
     "court_texture",
     "floor_texture",

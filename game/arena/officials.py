@@ -13,14 +13,8 @@ from panda3d.core import (
     Vec3,
 )
 
-try:
-    from . import meshes as M
-    from . import shaders as S
-    from .physics import HALF_L, HALF_W_D
-except ImportError:
-    from game import meshes as M
-    from game import shaders as S
-    from game.physics import HALF_L, HALF_W_D
+from ..models import primitives as M
+from ..view import shaders as S
 
 
 # ------------------------------------------------------------------ Palette
