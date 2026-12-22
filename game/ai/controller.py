@@ -7,6 +7,9 @@ import math
 import random
 from panda3d.core import Vec3
 
+from .. import config as C
+from ..sim import shots
+
 LEVELS = {
     "简单": dict(speed=4.3, react=0.34, err=0.55, smash_p=0.25, jump_p=0.00, mistake=0.12, leave_out=0.35, anticip=0.2),
     "普通": dict(speed=5.1, react=0.25, err=0.38, smash_p=0.45, jump_p=0.10, mistake=0.06, leave_out=0.65, anticip=0.45),
@@ -38,6 +41,7 @@ class AIController:
         self.seen_shot = -1
         self.serve_timer = None
         self.swung = False
+        self.jumped = False
         self.dive_tried = False
         self.leaving = False
         self.in_smash = False
@@ -88,7 +92,7 @@ class AIController:
             self.in_jump_smash = False
             self.in_speed = 0.0
             self.in_power = 0.0
-            if getattr(w, "server_ath", None) is me and sh.state == "held":
+            if w.server_ath is me and sh.state == "held":
                 if self.serve_timer is None:
                     self.serve_timer = random.uniform(0.9, 1.6)
                 self.serve_timer -= dt
@@ -159,6 +163,7 @@ class AIController:
                     self.react_timer = min(self.react_timer + extra, 0.21 + 0.24 * (1.0 - anticip))
             self.plan = None
             self.swung = False
+            self.jumped = False
             self.dive_tried = False
             self.leaving = False
         if self.react_timer > 0:
@@ -186,7 +191,7 @@ class AIController:
         pw = self.in_power if self.in_smash else 0.0
         t_dive_min = (0.09 if pw < 0.35 else (0.12 if pw < 0.72 else 0.15)) if self.in_smash else 0.08
         if (not self.swung and not self.dive_tried and me.dive is None and me.dive_cd <= 0
-                and me.stamina >= w.DIVE_COST and t_dive_min <= tleft <= 0.38):
+                and me.stamina >= C.COST["dive"] and t_dive_min <= tleft <= 0.38):
             cp = plan["contact"]
             dist = math.hypot(cp.x - pos.x, cp.y - pos.y)
             if self.in_smash:
@@ -210,6 +215,11 @@ class AIController:
                     self.swung = True
                     w.ai_dive(_L(cp, s), me)
                     return Vec3(0, 0, 0)
+        if plan["jump_at"] is not None and not self.jumped and w.sim_time >= plan["jump_at"]:
+            self.jumped = True
+            # only leave the floor when the shuttle will really be above
+            if math.hypot(plan["stand"].x - pos.x, plan["stand"].y - pos.y) < 0.8:
+                w.ai_jump(me)
         if not self.swung and tleft <= plan["windup"] + 0.02:
             self.swung = True
             w.ai_swing(plan["kind"], me)
@@ -246,8 +256,8 @@ class AIController:
         if w.serve_flag and not w.serve_in_box_pred and random.random() < self.p["leave_out"]:
             self.leaving = True
             return None
-        can_jump = me.stamina >= w.JUMP_COST and random.random() < self.p["jump_p"] * 2
-        zmax = 3.3 if can_jump else 2.85
+        can_jump = me.stamina >= C.JUMP_COST + C.COST["smash"] and random.random() < self.p["jump_p"] * 2
+        zmax = 3.10 if can_jump else 2.80
         best = None
         fallback = None
         speed = self.p["speed"]
@@ -255,21 +265,20 @@ class AIController:
             speed *= 1.0 + 0.15 * (1.0 - self.in_power / 0.65)
         zmin = 0.16 if self.in_smash else 0.25
         tmin = 0.02 if self.in_smash else 0.05
+        off_of = w.hitting.contact_off
         for (t_abs, p, v) in path:
             if p.y < 0.3 or p.z < zmin or p.z > zmax:
                 continue
             t = t_abs - w.sim_time
             if t < tmin:
                 continue
-            overhead = p.z >= 1.75
-            low = p.z < 0.95
-            # forehand side for AI is world -x: stand to +x of the contact point
-            for side, off in (("fh", 0.48), ("bh", -0.40)):
-                sy = p.y + (0.30 if overhead else (0.70 if low else 0.35))
-                stand = Vec3(p.x + off, min(7.3, sy), 0)
-                travel = (stand - Vec3(pos.x, pos.y, 0)).length()
-                need = travel / speed + 0.06
-                slack = t - need
+            overhead = p.z >= shots.OVERHEAD_Z
+            for side in ("fh", "bh"):
+                # stand where this stroke's racket really meets the shuttle (forehand = local -x)
+                off = off_of[shots.clip_for("clear", p.z, 0.4 if side == "fh" else -0.5)]
+                stand = Vec3(p.x + off.x, max(0.4, min(7.3, p.y + off.y)), 0)
+                travel = max(0.0, (stand - Vec3(pos.x, pos.y, 0)).length() - 0.25)
+                slack = t - travel / speed - 0.05
                 score = p.z * 0.9 - t * 0.25 + (0.7 if overhead else 0) - (0.3 if side == "bh" else 0)
                 cand = dict(t=t_abs, contact=Vec3(p), stand=stand, side=side, z=p.z, slack=slack, vin=v.length())
                 if slack >= 0:
@@ -281,13 +290,24 @@ class AIController:
         pick = best[1] if best else (fallback[1] if fallback else None)
         if pick is None:
             return None
-        # misjudgement error (accurate on light smashes, rattled on heavy / jump smashes)
+        pick["kind"] = self._decide(pick, w)
+        air = can_jump and pick["z"] >= 2.62 and pick["side"] == "fh" and pick["slack"] > 0.0
+        pick["windup"] = w.hitting.clip_time(pick["kind"], pick["z"], air)
+        pick["jump_at"] = None
+        if air:
+            # take off so that the body is at the needed height exactly at contact
+            h = max(0.18, min(0.92 * C.JUMP_H, pick["z"] - 2.45))
+            v0 = math.sqrt(2.0 * C.JUMP_G * C.JUMP_H)
+            rise = (v0 - math.sqrt(max(0.0, v0 * v0 - 2.0 * C.JUMP_G * h))) / C.JUMP_G
+            pick["jump_at"] = pick["t"] - rise - C.JUMP_CROUCH - 0.02
+        # exact standing spot for the chosen stroke, then misjudge it a little
+        # (accurate on light smashes, rattled on heavy / jump smashes)
+        off = off_of[shots.clip_for(pick["kind"], pick["z"], 0.4 if pick["side"] == "fh" else -0.5, air)]
+        cp = pick["contact"]
         e = self.p["err"] * 0.25
         if self.in_smash:
             e *= 1.02 + 0.74 * (self.in_power ** 1.35)
-        pick["stand"] += Vec3(random.gauss(0, e), random.gauss(0, e), 0)
-        pick["kind"] = self._decide(pick, w)
-        pick["windup"] = w.clip_contact_time(pick["kind"], pick["z"])
+        pick["stand"] = Vec3(cp.x + off.x + random.gauss(0, e), max(0.4, min(7.3, cp.y + off.y + random.gauss(0, e))), 0)
         return pick
 
     def _decide(self, plan, w):
@@ -297,11 +317,10 @@ class AIController:
         st = self.me.stamina
         opts = []
         if z >= 2.0:
-            if st >= w.SMASH_COST and cy < 5.6:
-                opts.append(("smash", self.p["smash_p"] * (1.4 if cy < 4.0 else 0.8)))
-            if st >= w.JUMP_COST and z >= 2.3 and cy < 5.0:
-                opts.append(("jump_smash", self.p["jump_p"]))
-            opts.append(("clear", 0.35 + (0.45 if pp.y > -2.6 else 0.0)))
+            if st >= C.COST["smash"] and cy < 5.6:
+                opts.append(("smash", self.p["smash_p"] * (1.4 if cy < 4.0 else 0.8) * (1.5 if z >= 2.62 else 1.0)))
+            opts.append(("clear", 0.27 + (0.30 if pp.y > -2.6 else 0.0)))
+            opts.append(("drive", 0.10 + (0.32 if pp.y > -3.4 else 0.0)))        # 平高球 behind a forward opponent
             opts.append(("drop", 0.30 + (0.35 if pp.y < -4.6 else 0.0)))
         elif z >= 1.0:
             if self.in_smash:
@@ -377,7 +396,7 @@ class AIController:
         else:
             tx = random.uniform(-2.05, 2.05)
         depth = {
-            "clear": (5.6, 6.25), "lift": (5.4, 6.2), "push": (4.6, 5.4), "smash": (3.0, 4.8),
+            "clear": (5.6, 6.25), "flat_clear": (5.4, 6.15), "lift": (5.4, 6.2), "push": (4.6, 5.4), "smash": (3.0, 4.8),
             "jump_smash": (2.6, 4.0), "drop": (1.3, 2.2), "net": (0.45, 1.0), "block": (1.0, 1.8),
             "drive": (3.8, 5.2),
         }.get(shot, (3.0, 5.0))
@@ -387,13 +406,13 @@ class AIController:
         err = self.p["err"]
         if self.in_smash:
             err *= 1.05 + 0.52 * pw
-            if self.fault is None and shot in ("clear", "lift", "push", "drive"):
+            if self.fault is None and shot in ("clear", "flat_clear", "lift", "push", "drive"):
                 weak_p = min(0.85, (0.10 + 0.62 * (pw ** 1.35) + (0.10 if (self.in_jump_smash and pw >= 0.60) else 0.0)) * (1.15 - 0.35 * anticip))
                 if random.random() < weak_p:
                     # weak defensive pop-up into mid-court for an easy put-away
                     ty = random.uniform(2.5, 3.9)
                     tx *= 0.65
-                elif shot in ("clear", "lift", "push"):
+                elif shot in ("clear", "flat_clear", "lift", "push"):
                     ty -= random.uniform(0.18, 0.72) * (0.25 + 0.75 * pw)
         if random.random() < self.p["mistake"]:
             err *= 2.6
@@ -404,11 +423,11 @@ class AIController:
         if self.fault is None:
             ty = max(0.55, ty)
         if self.fault == "out":
-            if shot in ("clear", "lift", "push", "drive") and random.random() < 0.6:
+            if shot in ("clear", "flat_clear", "lift", "push", "drive") and random.random() < 0.6:
                 ty = random.uniform(6.95, 7.5)
             else:
                 edge = 3.05 if doubles else 2.59
                 tx = math.copysign(random.uniform(edge + 0.16, edge + 0.6), tx if tx else 1.0)
-        if doubles and shot in ("clear", "lift", "push") and self.fault is None:
+        if doubles and shot in ("clear", "flat_clear", "lift", "push") and self.fault is None:
             ty = min(ty, 6.45)
         return (tx, -ty)

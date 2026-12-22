@@ -1,9 +1,31 @@
 """UI part: tactical mini-map used by the first-person view."""
 import math
-from .theme import RED_L
+from .theme import RED_L, VOLT, WHITE, _clamp
 
 
 class MinimapPart:
+    def set_step_guide(self, guide):
+        """First-person footwork arrow: guide = (angle deg from the view direction, metres, in place, seconds
+        to contact), or None."""
+        h = self.hud
+        if h is None:
+            return
+        if guide is None:
+            h['sg_t'] = 0.0
+            return
+        ang, dist, ok, t = guide
+        h['sg_t'] = 1.0
+        if h['sg'].isStashed():
+            h['sg'].unstash()
+        col = (0.16, 0.80, 0.34, 1.0) if ok else ((0.95, 0.20, 0.16, 1.0) if t < 0.45 and dist > 1.0 else VOLT)
+        h['sg_arrow'].setR(ang)
+        h['sg_arrow'].setScale(0.86 + 0.22 * _clamp(dist / 3.0))
+        h['sg_arrow'].setColorScale(*col)
+        h['sg_arrow'].hide() if ok else h['sg_arrow'].show()
+        h['sg_dot'].show() if ok else h['sg_dot'].hide()
+        self._st(h['sg_txt'], '就位' if ok else '%.1f 米' % dist)
+        self._sf(h['sg_txt'], (0.55, 1.0, 0.62, 1) if ok else WHITE)
+
     def set_minimap(self, visible, players=None, shuttle=None, landing=None, aim=None, gaze_deg=0.0):
         """Show/update the top-down court radar (auto-enabled in first-person view)."""
         if not visible:
@@ -27,7 +49,7 @@ class MinimapPart:
         p_pos = None
         p_world = None
         for item in (players or ()):
-            key, wx, wy = item
+            key, _side, wx, wy = item
             pn = h['mm_players'].get(key)
             if pn is None:
                 continue

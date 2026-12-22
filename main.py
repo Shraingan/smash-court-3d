@@ -25,7 +25,7 @@ if "--fps" in sys.argv:
 
 
 def main():
-    from game.game import Game
+    from game.app import Game
     app = Game()
     if "--selftest" in sys.argv:
         # auto-start a match, save screenshots, then quit (used for verification)

@@ -1,21 +1,66 @@
-"""Character = body + animation: stroke clips, anticipation stance and footwork layered every frame."""
+"""Character = body + animation.
+
+Every frame the pose is composed in layers:
+
+    1. base      the playing stroke clip, or the stance between strokes (carry -> ready -> racket prep)
+    2. inertial  whenever the base jumps to another motion, the old position AND velocity decay into
+                 the new one, so nothing ever snaps or stops dead
+    3. footwork  planted steps (footwork.py) drive hips, torso counter-rotation, arm swing, bounce
+    4. air       crouch, take-off, scissor legs and landing of an independent jump
+    5. gaze      the head tracks the shuttle in world space, whatever the torso does
+    6. IK        legs reach the planted feet, arms reach the hand targets
+
+The game drives it through: play / release, set_readiness, set_prep, split_step, set_air, look_target."""
 import math
-from panda3d.core import NodePath, Vec3
+from panda3d.core import NodePath, Quat, Vec3
 from ..models.player import PlayerBody
-from .clips import CLIPS, _smooth, blend, sample_clip
+from .clips import CLIPS, blend, flatten, sample_clip, smooth, unflatten
+from .footwork import STANCE_X, Footwork
 from .poses import READY
 from .skeleton import ANKLE_H, FORE, HIP_H, SHIN, THIGH, UPPER, _norm, basis_quat, two_bone
 from .stances import CARRY, PREP
 
+# momentum carried through a transition is capped per channel (m/s, deg/s)
+_VEL_LIM = [7.0] * 27 + [320.0] * 12 + [2.0, 2.0, 320.0, 320.0]
+
+LUNGES = ("lift", "net", "bh_lift")          # racket-foot lunge lands with the stroke
+EMOTES = ("cheer", "sad")
+SERVES = ("serve_high", "serve_short")
+
+
+def _c01(x):
+    return 0.0 if x < 0.0 else (1.0 if x > 1.0 else x)
+
+
+def _ss(a, b, x):
+    x = _c01((x - a) / (b - a))
+    return x * x * (3.0 - 2.0 * x)
+
+
+def _clamp(x, a, b):
+    return a if x < a else (b if x > b else x)
+
+
+class _Spring:
+    """Second-order follower: follows a target with momentum (damping < 1 overshoots a little)."""
+    __slots__ = ("x", "v", "w", "z")
+
+    def __init__(self, w, z=1.0, x=0.0):
+        self.x, self.v, self.w, self.z = x, 0.0, w, z
+
+    def step(self, target, dt):
+        n = max(1, int(math.ceil(dt * self.w / 0.35)))
+        h = dt / n
+        for _ in range(n):
+            self.v += (self.w * self.w * (target - self.x) - 2.0 * self.z * self.w * self.v) * h
+            self.x += self.v * h
+        return self.x
+
 
 class Character(PlayerBody):
-    BLEND_IN = 0.09
-
     def __init__(self, *args, **kw):
         PlayerBody.__init__(self, *args, **kw)
-        self.facing = 0.0
         self.vel = Vec3(0, 0, 0)
-        self.phase = 0.0
         self.clip = None
         self.clip_t = 0.0
         self.clip_speed = 1.0
@@ -23,103 +68,92 @@ class Character(PlayerBody):
         self.hold_timer = 0.0
         self.look_target = None
         self.jump_h = 0.0
-        self._blend_t = 1.0
-        self._blend_len = self.BLEND_IN
-        self._from = None
+        self.feet = Footwork()
         self._last_clip = None
-        self._loco_dir = Vec3(0, 1, 0)
-        self._anim = dict(READY)
-        self._loco_k = 0.0
-        self._idle_t = 0.0
-        self._idle_w = 0.0
-        self._clip_damp = 1.0
-        self._prev_lv = Vec3(0, 0, 0)
-        self._acc_lv = Vec3(0, 0, 0)
-        self._prev_speed = 0.0
-        self._decel_k = 0.0
-        self._head_yaw = 0.0
-        self._head_pit = 0.0
-        self._foot_pitch = {"R": 0.0, "L": 0.0}
-        self.pose = dict(READY)
+        # inertial blending state (flattened pose channels)
+        self._out = flatten(READY)
+        self._out_v = [0.0] * len(self._out)
+        self._off = None
+        self._off_v = None
+        self._off_t = 0.0
+        self._off_w = 40.0
+        self._kick = False
+        # anticipation
         self._ready = 0.6
         self._ready_tgt = 0.6
         self._prep_tgt = (None, 0.0)
-        self._prep_w = {k: 0.0 for k in PREP}
+        self._prep_w = {k: _Spring(11.0) for k in PREP}
         self._split_t = None
+        # body dynamics
+        self._idle_t = 0.0
+        self._hip_yaw = _Spring(12.0, 0.95)
+        self._lean_p = _Spring(10.0, 0.85)
+        self._lean_r = _Spring(10.0, 0.85)
+        self._bob = _Spring(17.0, 0.50)
+        self._clip_k = 0.0
+        self._run_k = 0.0
+        self._acc = Vec3(0, 0, 0)
+        self._prev_lv = Vec3(0, 0, 0)
+        self._head = [0.0, 0.0]
+        self._back_side = 1.0
+        self._reach = Vec3(0, 0, 0)    # racket correction toward the shuttle (world)
+        self._reach_tgt = None
+        # jump layer
+        self._air = None               # (height, vertical speed, take-off speed) while airborne
+        self._crouch = 0.0
+        self._crouch_tgt = 0.0
+        self.pose = dict(READY)
+        self._feet_wants(self.pose)
         self.apply_pose(self.pose)
 
-    # ------------------------------------------------------------ animation API
+    # ------------------------------------------------------------ API used by the game
     def play(self, name, speed=1.0, hold=False):
         """Start clip `name`.  With hold=True the swing pauses in its loaded position
         (Clip.hold_at) until release() is called."""
-        self._from = dict(self._anim)
-        self._blend_t = 0.0
         self.clip = CLIPS[name]
-        self._blend_len = self.clip.blend_in
+        self._reach_tgt = None
+        self._inertia(self.clip.blend_in)
         self.clip_t = 0.0
         self.clip_speed = speed
         self.holding = hold
         self.hold_timer = 0.0
 
     def release(self):
-        """Continue a held swing through contact without jarring snaps."""
-        if self.clip:
-            self.holding = False
-            if self.clip.name == "jump_smash" or (self.clip.contact - self.clip.hold_at) > 0.12:
-                return
-            if self.clip_t < self.clip.hold_at:
-                if self.clip.hold_at - self.clip_t > 0.04:
-                    self._from = dict(self._anim)
-                    self._blend_t = 0.0
-                    self._blend_len = 0.055
-                self.clip_t = self.clip.hold_at
+        """Let a held swing go: it whips through from the loaded pose."""
+        self.holding = False
 
-    # ---- anticipation API (driven by the game every frame)
+    def reach_for(self, offset):
+        """World-space correction that brings the racket head onto the shuttle around contact."""
+        self._reach_tgt = Vec3(_clamp(offset.x, -0.45, 0.45), _clamp(offset.y, -0.45, 0.45),
+                               _clamp(offset.z, -0.55, 0.40))
+
+    def skip_to(self, t):
+        """Jump forward inside the current clip (contact came early); the gap is blended inertially."""
+        if self.clip is not None and self.clip_t < t:
+            if t - self.clip_t > 0.02:
+                self._inertia(0.05)
+            self.clip_t = t
+
     def set_readiness(self, r):
         """0 = relaxed carry between shots, 1 = athletic ready stance."""
-        self._ready_tgt = max(0.0, min(1.0, r))
+        self._ready_tgt = _c01(r)
 
     def set_prep(self, kind, w=1.0):
         """Pre-set the racket for the incoming shot: kind in PREP (oh, bh_oh, fh, bh, fh_low, bh_low) or None."""
-        self._prep_tgt = (kind if kind in PREP else None, max(0.0, min(1.0, w)))
+        self._prep_tgt = (kind if kind in PREP else None, _c01(w))
 
     def split_step(self):
         """Small unweighting hop as the opponent strikes."""
-        if self.clip is None and (self._split_t is None or self._split_t > 0.25):
+        if self.clip is None and self._air is None and (self._split_t is None or self._split_t > 0.25):
             self._split_t = 0.0
 
-    def _stance(self, dt):
-        """Pose used whenever no stroke clip is playing."""
-        if dt > 0.0:
-            rate = 8.0 if self._ready_tgt > self._ready else 6.0
-            self._ready += (self._ready_tgt - self._ready) * min(1.0, dt * rate)
-            kind, wt = self._prep_tgt
-            for k in self._prep_w:
-                tgt = wt if k == kind else 0.0
-                r = 6.5 if tgt > self._prep_w[k] else 8.0
-                self._prep_w[k] += (tgt - self._prep_w[k]) * min(1.0, dt * r)
-        p = blend(CARRY, READY, _smooth(self._ready))
-        for k, w in self._prep_w.items():
-            if w > 0.01:
-                p = blend(p, PREP[k], _smooth(min(1.0, w)))
-        if self._split_t is not None:
-            if dt > 0.0:
-                self._split_t += dt
-            t = self._split_t
-            if t >= 0.34:
-                self._split_t = None
-            else:
-                p = dict(p)
-                if t < 0.15:                       # unweight: small hop
-                    p["jump"] = p["jump"] + 0.055 * math.sin(math.pi * t / 0.15)
-                    p["drop"] = p["drop"] - 0.02 * math.sin(math.pi * t / 0.15)
-                else:                              # land wide and loaded
-                    f = (t - 0.15) / 0.19
-                    p["drop"] = p["drop"] + 0.065 * math.sin(math.pi * f)
-                wide = 0.05 * math.sin(math.pi * min(1.0, t / 0.34))
-                p["fR"] = Vec3(p["fR"]) + Vec3(wide, 0, 0)
-                p["fL"] = Vec3(p["fL"]) - Vec3(wide, 0, 0)
-        return p
+    def set_crouch(self, c):
+        """0..1: loading the legs before a jump."""
+        self._crouch_tgt = _c01(c)
+
+    def set_air(self, height, vz=0.0, v0=1.0):
+        """Body height above the floor during a jump; height None = on the ground."""
+        self._air = None if height is None else (height, vz, max(0.1, v0))
 
     @property
     def busy(self):
@@ -128,275 +162,342 @@ class Character(PlayerBody):
     def racket_pos(self):
         return self.sweet.getPos(self.root.getParent())
 
-    def _apply_idle(self, p, dt):
-        """Live idle breathing, ~1.6 Hz athletic knee-spring bounce, subtle weight sway & poised racket."""
-        target_w = 1.0 if self.clip is None else 0.0
+    def pos(self):
+        return self.root.getPos()
+
+    # ------------------------------------------------------------ layer 1: base pose
+    def _stance(self, dt):
+        """Pose used whenever no stroke clip is playing."""
         if dt > 0.0:
-            self._idle_t += dt
-            rate = 6.5 if target_w > self._idle_w else 12.0
-            self._idle_w += (target_w - self._idle_w) * min(1.0, dt * rate)
-        w = self._idle_w
-        if w < 0.002:
-            return
-        t = self._idle_t
-        stand_w = max(0.0, 1.0 - self._loco_k * 1.25) * w
-        br = math.sin(t * 2.4)                         # ~0.38 Hz deep athletic breathing
-        bn = math.sin(t * 2.0 * math.pi * 1.6) * (0.25 + 0.75 * self._ready)   # knee-spring only when alert
-        sw = math.sin(t * 3.8)                         # gentle weight sway
-        sw2 = math.cos(t * 3.8)
-        # subtle chest/torso breathing (stays faintly alive even while walking/shuffling)
-        ch = Vec3(*p["chest"])
-        sp = Vec3(*p["spine"])
-        pel = Vec3(*p["pelvis"])
-        hd = Vec3(*p["head"])
-        ch += Vec3(0.0, 1.5 * br * w, -0.85 * sw * stand_w)
-        sp += Vec3(0.0, 0.7 * br * w, -0.35 * sw * stand_w)
-        pel += Vec3(1.1 * sw * stand_w, -0.75 * bn * stand_w, 1.1 * sw * stand_w)
-        hd += Vec3(-0.9 * sw * stand_w, -1.1 * br * w, 0.0)
-        p["chest"] = ch; p["spine"] = sp; p["pelvis"] = pel; p["head"] = hd
-        # athletic knee-spring bounce & subtle lateral weight transfer
-        p["drop"] = p["drop"] + 0.013 * bn * stand_w
-        p["hp"] = Vec3(p["hp"]) + Vec3(0.015 * sw * stand_w, 0.004 * bn * stand_w, 0.0)
-        # natural poised racket & balance arm readiness float
-        p["hR"] = Vec3(p["hR"]) + Vec3(0.012 * sw * stand_w, 0.009 * sw2 * stand_w,
-                                       (0.007 * br * w - 0.006 * bn * stand_w))
-        p["rD"] = Vec3(p["rD"]) + Vec3(0.036 * sw * stand_w, 0.024 * math.sin(t * 3.1) * stand_w, 0.0)
-        p["hL"] = Vec3(p["hL"]) + Vec3(-0.009 * sw * stand_w, 0.006 * bn * stand_w,
-                                       (0.006 * br * w - 0.005 * bn * stand_w))
+            rate = 8.0 if self._ready_tgt > self._ready else 5.0
+            self._ready += (self._ready_tgt - self._ready) * min(1.0, dt * rate)
+            kind, wt = self._prep_tgt
+            for k, sp in self._prep_w.items():
+                sp.step(wt if k == kind else 0.0, dt)
+        p = blend(CARRY, READY, smooth(self._ready))
+        for k, sp in self._prep_w.items():
+            if sp.x > 0.01:
+                p = blend(p, PREP[k], smooth(min(1.0, sp.x)))
+        return p
 
-    def _apply_hold_tension(self, p):
-        """Coiled tension / charge breathing pulse while holding a swing (especially JS_COIL)."""
-        if not (self.clip and self.holding and self.hold_timer > 0.0):
-            return
-        ht = self.hold_timer
-        if self.clip.name == "jump_smash":
-            ramp = min(1.0, ht / 0.85)
-            pulse = math.sin(ht * 7.2)
-            # deep grounded crouch tightens and breathes with coiled explosive energy (zero jump!)
-            p["drop"] = p["drop"] + 0.024 * ramp + 0.008 * pulse
-            pel = Vec3(*p["pelvis"]); ch = Vec3(*p["chest"]); sp = Vec3(*p["spine"])
-            pel += Vec3(-4.0 * ramp, -2.5 * ramp - 0.8 * pulse, 0.0)
-            sp += Vec3(-1.5 * ramp, -1.2 * ramp, 0.0)
-            ch += Vec3(-3.5 * ramp, -1.8 * ramp + 1.1 * pulse, -1.2 * ramp)
-            p["pelvis"] = pel; p["spine"] = sp; p["chest"] = ch
-            p["hR"] = Vec3(p["hR"]) + Vec3(0.006 * pulse, -0.018 * ramp, 0.010 * pulse)
-            p["hL"] = Vec3(p["hL"]) + Vec3(0.0, 0.012 * ramp, 0.010 * pulse)
-        elif self.clip.name in ("serve_high", "serve_short"):
-            br = math.sin(ht * 2.3)
-            p["chest"] = Vec3(*p["chest"]) + Vec3(0.0, 1.0 * br, 0.0)
-            p["hR"] = Vec3(p["hR"]) + Vec3(0.0, 0.0, 0.005 * br)
+    def _advance_clip(self, dt):
+        c = self.clip
+        if self.holding:
+            if self.clip_t < c.hold_at:
+                self.clip_t = min(c.hold_at, self.clip_t + dt * self.clip_speed)
+            if self.clip_t >= c.hold_at:
+                self.hold_timer += dt
         else:
-            ramp = min(1.0, ht / 0.75)
-            pulse = math.sin(ht * 6.0)
-            p["drop"] = p["drop"] + 0.010 * ramp + 0.004 * pulse
-            p["chest"] = Vec3(*p["chest"]) + Vec3(-2.5 * ramp, 0.8 * pulse, 0.0)
-            p["hR"] = Vec3(p["hR"]) + Vec3(0.0, -0.012 * ramp, 0.006 * pulse)
+            self.clip_t += dt * self.clip_speed
+        if self.clip_t >= c.length:
+            self.clip = None
 
+    # ------------------------------------------------------------ layer 2: inertial transitions
+    def _inertia(self, blend_in):
+        """Mark a discontinuity: the difference to the new motion decays with its momentum."""
+        self._kick = True
+        self._off_w = 4.6 / max(0.03, blend_in)
+
+    def _inertialize(self, base, dt):
+        tgt = flatten(base)
+        n = len(tgt)
+        if self._kick:
+            self._kick = False
+            self._off = [self._out[i] - tgt[i] for i in range(n)]
+            self._off_v = [_clamp(v, -s, s) for v, s in zip(self._out_v, _VEL_LIM)]
+            self._off_t = 0.0
+        if self._off is not None:
+            self._off_t += dt
+            t, w = self._off_t, self._off_w
+            e = math.exp(-w * t)
+            if e < 0.004:
+                self._off = None
+                out = tgt
+            else:
+                o, v = self._off, self._off_v
+                out = [tgt[i] + (o[i] + (v[i] + w * o[i]) * t) * e for i in range(n)]
+        else:
+            out = tgt
+        if dt > 1e-5:
+            k = 1.0 / dt
+            self._out_v = [(out[i] - self._out[i]) * k for i in range(n)]
+        self._out = out
+        return unflatten(out)
+
+    # ------------------------------------------------------------ per frame
     def update(self, dt, world_vel):
         self.vel = Vec3(world_vel)
-        h = math.radians(self.root.getH())
+        heading = self.root.getH()
+        h = math.radians(heading)
         ch, sh_ = math.cos(-h), math.sin(-h)
         lv = Vec3(world_vel.x * ch - world_vel.y * sh_, world_vel.x * sh_ + world_vel.y * ch, 0)
-        speed = lv.length()
-        self._blend_t += dt
-        if self.clip is None and self._last_clip is not None:
-            # clip was cleared from outside (e.g. rally reset): ease back to the ready stance
-            self._from = dict(self._anim)
-            self._blend_t = 0.0
-            self._blend_len = 0.18
         if self.clip:
-            cur = self.clip
-            if self.holding:
-                if self.clip_t < self.clip.hold_at:
-                    self.clip_t = min(self.clip.hold_at, self.clip_t + dt * self.clip_speed)
-                if self.clip_t >= self.clip.hold_at:
-                    self.hold_timer += dt
-            else:
-                self.clip_t += dt * self.clip_speed
-            if self.clip_t >= self.clip.length:
-                self.clip = None
-                if self._from is None:
-                    self._from = sample_clip(cur, cur.length)
-                    self._blend_t = 0.0
-                    self._blend_len = 0.18
-                anim = self._stance(dt)
-            else:
-                anim = sample_clip(self.clip, self.clip_t)
-        else:
-            anim = self._stance(dt)
+            self._advance_clip(dt)
+            if self.clip is None:
+                self._inertia(0.20)
+        elif self._last_clip is not None:
+            self._inertia(0.18)                # cleared from outside (rally reset)
         self._last_clip = self.clip
-        if self._from is not None and self._blend_t < self._blend_len:
-            anim = blend(self._from, anim, _smooth(self._blend_t / self._blend_len))
-        else:
-            self._from = None
-        self._anim = anim
-        p = dict(anim)
-        self._apply_hold_tension(p)
-        no_loco = self.clip is not None and self.clip.no_loco
-        if no_loco:
-            self._loco_k *= max(0.0, 1.0 - dt * 15.0)
-            self._clip_damp *= max(0.0, 1.0 - dt * 15.0)
-            self._decel_k *= max(0.0, 1.0 - dt * 12.0)
-            self._foot_pitch["R"] *= max(0.0, 1.0 - dt * 15.0)
-            self._foot_pitch["L"] *= max(0.0, 1.0 - dt * 15.0)
-            self._prev_lv = lv
-            self._prev_speed = speed
-        else:
-            self._locomotion(p, lv, speed, dt)
-        self._apply_idle(p, dt)
-        # head tracks target smoothly (no 1-frame snapping on state / visibility changes)
-        tyaw, tpit = 0.0, 0.0
-        if self.look_target is not None and not no_loco:
-            lt = self.root.getRelativePoint(self.root.getParent(), self.look_target)
-            yaw = math.degrees(math.atan2(-lt.x, max(0.3, lt.y)))
-            pit = math.degrees(math.atan2(lt.z - 1.6, max(0.5, Vec3(lt.x, lt.y, 0).length())))
-            wgt = 0.35 if self.clip else 0.62
-            tyaw = max(-50.0, min(50.0, yaw)) * wgt
-            tpit = max(-20.0, min(45.0, pit)) * 0.5
-        if dt > 0.0:
-            hr = min(1.0, dt * 10.5)
-            self._head_yaw += (tyaw - self._head_yaw) * hr
-            self._head_pit += (tpit - self._head_pit) * hr
-        if abs(self._head_yaw) > 0.05 or abs(self._head_pit) > 0.05:
-            p["head"] = Vec3(*p["head"]) + Vec3(self._head_yaw, self._head_pit, 0.0)
+        base = sample_clip(self.clip, self.clip_t) if self.clip else self._stance(dt)
+        p = self._inertialize(base, dt)
+        self._hold_tension(p)
+        free = self.clip is not None and self.clip.no_loco      # dive: the clip owns the whole body
+        self._body_layers(p, lv, dt, heading, free)
+        self._gaze(p, dt, free)
+        self._meet(p, dt, heading)
         self.pose = p
         self.apply_pose(p)
 
-    def _locomotion(self, p, lv, speed, dt):
-        """Layer a fluid athletic walk / run / shuffle cycle on top of the animated pose."""
-        # smoothly damped transition into/out of clips:
-        # NOTE: while holding serve stance before launch, keep full lower-body footsteps (no ice-skating!)
-        serve_hold = self.clip is not None and self.clip.name in ("serve_high", "serve_short") and self.holding
-        if self.clip is None:
-            damp_tgt = 1.0
-        elif serve_hold:
-            damp_tgt = 0.92
-        elif self.clip.name in ("cheer", "sad", "serve_high", "serve_short"):
-            damp_tgt = 0.0
-        elif self.clip.name == "jump_smash" and 0.06 <= self.clip_t <= 0.72:
-            damp_tgt = 0.0
-        else:
-            damp_tgt = 0.52
-        if dt > 0.0:
-            drate = 13.0 if damp_tgt < self._clip_damp else 7.5
-            self._clip_damp += (damp_tgt - self._clip_damp) * min(1.0, dt * drate)
-            # local acceleration & braking deceleration cushioning
-            raw_acc = (lv - self._prev_lv) / max(dt, 1e-3)
-            raw_acc.x = max(-16.0, min(16.0, raw_acc.x))
-            raw_acc.y = max(-16.0, min(16.0, raw_acc.y))
-            self._acc_lv += (raw_acc - self._acc_lv) * min(1.0, dt * 8.0)
-            decel_raw = max(0.0, self._prev_speed - speed) / max(dt, 1e-3)
-            decel_tgt = min(1.0, decel_raw / 12.0) if self._prev_speed > 0.7 else 0.0
-            self._decel_k += (decel_tgt - self._decel_k) * min(1.0, dt * (11.0 if decel_tgt > self._decel_k else 6.0))
-            self._prev_lv = Vec3(lv)
-            self._prev_speed = speed
-        damp = self._clip_damp
-        k_target = min(1.0, speed / 2.0) if speed > 0.08 else 0.0
-        a = min(1.0, dt * (9.5 if k_target > self._loco_k else 7.5)) if dt > 0.0 else 0.0
-        self._loco_k += (k_target - self._loco_k) * a
-        k = self._loco_k
-        # braking knee-bend cushioning applies smoothly even as speed reaches zero
-        if self._decel_k > 0.01 and damp > 0.01:
-            dk = self._decel_k * damp
-            p["drop"] = p["drop"] + 0.048 * dk
-            p["spine"] = Vec3(*p["spine"]) + Vec3(0.0, -2.2 * dk, 0.0)
-            p["chest"] = Vec3(*p["chest"]) + Vec3(0.0, -1.8 * dk, 0.0)
-        if k < 0.01 or damp < 0.01:
-            if dt > 0.0:
-                self._foot_pitch["R"] *= max(0.0, 1.0 - dt * 12.0)
-                self._foot_pitch["L"] *= max(0.0, 1.0 - dt * 12.0)
-            if k < 0.006:
-                self.phase = 0.0
-            return
-        if speed > 0.14:
-            want_dir = Vec3(lv) / speed
-            if dt > 0.0:
-                self._loco_dir += (want_dir - self._loco_dir) * min(1.0, dt * 11.5)
-                if self._loco_dir.lengthSquared() > 1e-5:
-                    self._loco_dir.normalize()
-            else:
-                self._loco_dir = want_dir
-        d = self._loco_dir
-        side = abs(d.x)
-        # natural gait scaling: calm, full-stride walk at low speed -> athletic sprint at high speed
-        run_f = max(0.0, min(1.0, (speed - 2.3) / 3.2))
-        fwd_amp = (0.21 + 0.17 * run_f) * k * damp
-        lat_amp = (0.12 + 0.055 * run_f) * k * damp
-        amp = fwd_amp * (1.0 - side) + lat_amp * side
-        freq = (1.32 + 0.72 * run_f + 0.28 * side) * (0.72 + 0.28 * k)
-        freq = max(1.20, min(2.60, freq))
-        self.phase += dt * freq * 2.0 * math.pi
-        s0, c0 = math.sin(self.phase), math.cos(self.phase)
-        # asymmetric natural stride sweep + smooth knee lift + heel-to-toe ankle articulation
-        lift = ((0.088 + 0.052 * run_f) * (1.0 - side) + (0.062 + 0.022 * run_f) * side) * k * damp
-        ankle_w = k * damp * (1.0 - 0.55 * side)
-        for key, ph in (("R", self.phase), ("L", self.phase + math.pi)):
-            sp_ = math.sin(ph)
-            cp_ = math.cos(ph)
-            sweep = sp_ + 0.11 * math.sin(2.0 * ph)
-            swing = max(0.0, cp_)
-            z_lift = (swing ** 0.85) * lift
-            off = Vec3(d.x * amp * sweep, d.y * amp * sweep, z_lift)
-            p["f" + key] = Vec3(p["f" + key]) + off
-            # heel-strike dorsiflexion (+) as foot swings forward, toe push-off (-) behind body
-            heel_up = max(0.0, sp_) * max(0.0, cp_ + 0.35) * 14.0
-            toe_push = max(0.0, -sp_) * max(0.0, -cp_ + 0.45) * 21.0
-            tgt_fp = (heel_up - toe_push) * ankle_w
-            if dt > 0.0:
-                self._foot_pitch[key] += (tgt_fp - self._foot_pitch[key]) * min(1.0, dt * 16.0)
-            else:
-                self._foot_pitch[key] = tgt_fp
-        # smooth C2 double-frequency vertical bounce (zero V-cusp bobbing) + pelvic lateral weight shift
-        bounce = 0.5 * (1.0 - math.cos(2.0 * self.phase - 0.35))
-        p["drop"] = p["drop"] + (0.026 * bounce + 0.018 + 0.014 * run_f) * k * damp
-        wshift = -0.024 * s0 * k * damp * (1.0 - 0.45 * side)
-        p["hp"] = Vec3(p["hp"]) + Vec3(wshift, 0.008 * bounce * k * damp, 0.0)
-        # moving back: open hips side-on (chasse to rear court); gentler during serve positioning
-        back_w = 0.35 if serve_hold else 1.0
-        back = max(0.0, min(1.0, (-d.y - 0.3) / 0.5)) * k * damp * back_w
-        turn = -30.0 * back * (1.0 if d.x >= -0.3 else -0.6)
-        # smooth forward/lateral acceleration tilt + rhythmic shoulder-hip counter-rotation
-        lean_scale = 0.45 if serve_hold else 1.0
-        lean_p = max(-14.0, min(12.0, -lv.y * 2.1 - self._acc_lv.y * 0.48)) * damp * lean_scale
-        lean_r = max(-12.0, min(12.0, lv.x * 1.65 + self._acc_lv.x * 0.40)) * damp * lean_scale
-        twist = (7.4 + 2.4 * run_f) * s0 * k * (1.0 - 0.62 * side) * damp * (0.45 if serve_hold else 1.0)
-        hip_roll = -2.5 * s0 * k * damp * (1.0 - 0.4 * side)
-        pel = Vec3(*p["pelvis"])
-        pel += Vec3(turn + twist, lean_p * 0.52, lean_r * 0.50 + hip_roll)
-        p["pelvis"] = pel
-        p["yR"] = p["yR"] + turn * 1.15
-        p["yL"] = p["yL"] + turn * 0.80
-        sp = Vec3(*p["spine"])
-        sp += Vec3(-twist * 0.45, lean_p * 0.25, lean_r * 0.22 - hip_roll * 0.45)
-        p["spine"] = sp
-        ch_ = Vec3(*p["chest"])
-        ch_ += Vec3(-twist * 0.88, lean_p * 0.26, lean_r * 0.24 - hip_roll * 0.70)
-        p["chest"] = ch_
-        # head counter-stabilizes tilt smoothly so gaze stays steady
-        p["head"] = Vec3(*p["head"]) + Vec3(twist * 0.32, -lean_p * 0.36, -lean_r * 0.28)
-        # upper arms: keep steady when holding the shuttle in serve stance, swing fluidly during normal movement
-        arm_w = 0.08 if serve_hold else 1.0
-        # left arm swings naturally opposite to left leg (and balances outward on lateral shuffle)
-        p["hL"] = Vec3(p["hL"]) + Vec3(-0.048 * d.x * k * damp * arm_w,
-                                       (0.18 + 0.07 * run_f) * s0 * k * (1.0 - 0.52 * side) * damp * arm_w,
-                                       (0.038 * bounce + 0.014 * run_f) * k * damp * arm_w)
-        # organic racket-arm balance sway during free movement (stays poised in front, never stiff)
-        free_arm = (1.0 if self.clip is None else 0.0) * k * damp
-        if free_arm > 0.01:
-            p["hR"] = Vec3(p["hR"]) + Vec3(-0.028 * d.x * free_arm - 0.020 * s0 * free_arm,
-                                           -(0.056 + 0.028 * run_f) * s0 * (1.0 - 0.48 * side) * free_arm,
-                                           0.024 * bounce * free_arm)
-            p["rD"] = Vec3(p["rD"]) + Vec3(0.068 * d.x * free_arm - 0.052 * s0 * free_arm,
-                                           0.055 * d.y * free_arm + 0.036 * c0 * free_arm,
-                                           0.0)
+    def _feet_wants(self, p):
+        self._wants = {k: (Vec3(sx * STANCE_X, 0, 0) + Vec3(p["f" + k]), p["y" + k]) for k, sx in (("R", 1), ("L", -1))}
+        return self._wants
 
-    def apply_pose(self, p):
-        jump = p["jump"]
-        if self.clip and self.clip.jump:
-            t0, t1, hh = self.clip.jump
+    # ------------------------------------------------------------ layers 3 + 4: footwork, body dynamics, jump
+    def _body_layers(self, p, lv, dt, heading, free):
+        speed = lv.length()
+        clip = self.clip
+        name = clip.name if clip else ""
+        k_tgt = 0.0
+        if clip is not None:
+            k_tgt = 0.35 if name in EMOTES else (0.5 if name in SERVES and self.holding else 1.0)
+        if dt > 0.0:
+            self._idle_t += dt
+            self._clip_k += (k_tgt - self._clip_k) * min(1.0, dt * (16.0 if k_tgt > self._clip_k else 6.0))
+            raw = (lv - self._prev_lv) / max(dt, 1e-3)
+            raw.x = _clamp(raw.x, -18.0, 18.0)
+            raw.y = _clamp(raw.y, -18.0, 18.0)
+            self._acc += (raw - self._acc) * min(1.0, dt * 9.0)
+            self._prev_lv = Vec3(lv)
+        ck = self._clip_k
+        loose = 1.0 - 0.80 * ck                 # how much the free-movement layers may bend the stroke
+        run = _ss(0.8, 4.2, speed) * (0.0 if free else 1.0)
+        self._run_k += (run - self._run_k) * min(1.0, dt * 10.0)
+        run = self._run_k
+        air = self._air
+        grounded = air is None and not free and not (clip is not None and clip.jump is not None
+                                                     and clip.jump[0] < self.clip_t < clip.jump[1])
+
+        # --- hips open toward the running direction, chest stays on the net
+        yaw_t = 0.0
+        if speed > 0.5 and not free:
+            th = math.degrees(math.atan2(lv.x, lv.y))        # 0 forward, +90 right, 180 back
+            if abs(th) <= 112.0:
+                yaw_t = -0.62 * th
+            else:
+                if speed > 1.5 and abs(lv.x) > 0.35 * speed:
+                    self._back_side = 1.0 if lv.x > 0.0 or self._prep_tgt[0] != "bh_oh" else -1.0
+                yaw_t = (-66.0 if lv.x > -0.2 * speed else -50.0) if self._back_side > 0 else 52.0
+            yaw_t *= _ss(0.9, 3.4, speed)
+        yaw_t = _clamp(yaw_t * loose, -80.0 - p["pelvis"][0], 80.0 - p["pelvis"][0])
+        hip = self._hip_yaw.step(yaw_t, dt) if dt > 0.0 else self._hip_yaw.x
+
+        # --- footwork
+        wants = self._feet_wants(p)
+        air_legs = None
+        if free or (air is None and not grounded):
+            jz = self._clip_jump() * (0.6 if not free else 0.0)
+            air_legs = {k: (wants[k][0], jz + max(0.0, wants[k][0].z), 0.0) for k in wants}
+        elif air is not None:
+            air_legs = self._air_legs(air)
+        plant = None
+        if clip is not None and name in LUNGES and not self.holding and self.clip_t < clip.contact:
+            plant = ("R", max(0.02, clip.contact - self.clip_t))
+        root = Vec3(self.root.getPos()); root.z = 0.0
+        self.feet.update(dt, root, heading, self.vel, p["pelvis"][0] * 0.0 + hip, wants, ck, plant, air_legs)
+        for key, sp in self.feet.landed:
+            # each footfall gives the pelvis a push; the spring turns it into bounce and landing cushion
+            self._bob.v -= 2.6 if key == "J" else 0.16 + 0.055 * min(6.0, sp)
+
+        if free:
+            for s in (self._lean_p, self._lean_r):
+                s.x *= max(0.0, 1.0 - dt * 12.0); s.v = 0.0
+            self._bob.x *= max(0.0, 1.0 - dt * 12.0); self._bob.v = 0.0
+            return
+        if dt > 0.0:
+            self._bob.step(0.0, dt)
+        stride, sway = self.feet.stride, self.feet.sway
+
+        # --- lean: into acceleration first, then into speed (you fall into a start and sit back to brake)
+        lp = _clamp(-lv.y * 1.35 - self._acc.y * 0.75, -17.0, 13.0) * (0.35 + 0.65 * loose)
+        lr = _clamp(lv.x * 1.25 + self._acc.x * 0.70, -15.0, 15.0) * (0.35 + 0.65 * loose)
+        if dt > 0.0:
+            self._lean_p.step(lp, dt); self._lean_r.step(lr, dt)
+        lp, lr = self._lean_p.x, self._lean_r.x
+        # lean is world-aligned: express it in the turned pelvis frame
+        a = math.radians(hip + p["pelvis"][0])
+        lp_h = lp * math.cos(a) + lr * math.sin(a)
+        lr_h = lr * math.cos(a) - lp * math.sin(a)
+
+        tw = 9.0 * stride * (0.3 + 0.7 * run) * loose
+        roll = -2.4 * sway * loose
+        pel, spi, che = Vec3(*p["pelvis"]), Vec3(*p["spine"]), Vec3(*p["chest"])
+        pel += Vec3(hip + tw, lp_h * 0.50, lr_h * 0.50 + roll)
+        spi += Vec3(-0.24 * hip - 0.55 * tw, lp_h * 0.26, lr_h * 0.24 - roll * 0.5)
+        che += Vec3(-0.40 * hip - 0.95 * tw, lp_h * 0.20, lr_h * 0.18 - roll * 0.6)
+
+        # --- breathing and live weight shifts while waiting: never a statue
+        t = self._idle_t
+        still = (1.0 - run) * (1.0 - ck)
+        br = math.sin(t * 2.3)
+        w1 = math.sin(t * 1.9) * 0.6 + math.sin(t * 3.1 + 1.0) * 0.4
+        spring = math.sin(t * 2.0 * math.pi * 1.7) * smooth(self._ready)
+        che += Vec3(0.8 * w1 * still, 1.3 * br, -0.8 * w1 * still)
+        spi += Vec3(0.0, 0.6 * br, 0.0)
+        pel += Vec3(1.2 * w1 * still, -0.8 * spring * still, 1.2 * w1 * still)
+        p["pelvis"], p["spine"], p["chest"] = pel, spi, che
+
+        # --- pelvis height and weight transfer
+        drop = p["drop"] + 0.013 * spring * still
+        drop += (0.095 - drop) * 0.55 * run * loose * (1.0 if grounded else 0.0)      # run tall-ish, wait low
+        drop += -self._bob.x + 0.05 * _c01(abs(self._acc.y) / 16.0 + abs(self._acc.x) / 16.0) * loose
+        self._crouch += (self._crouch_tgt - self._crouch) * min(1.0, dt * 26.0)
+        drop += 0.17 * self._crouch
+        p["drop"] = _clamp(drop, -0.03, 0.75)
+        p["hp"] = Vec3(p["hp"]) * (1.0 - 0.7 * run) + Vec3(0.030 * sway + 0.014 * w1 * still, 0.0, 0.0)
+
+        # --- arms: free arm swings against the legs and balances the lean, racket arm floats
+        arm = run * loose
+        p["hL"] = Vec3(p["hL"]) + Vec3(-0.0035 * self._acc.x * loose - 0.05 * abs(stride) * arm,
+                                       0.17 * stride * arm - 0.10 * arm, 0.06 * abs(stride) * arm - 0.05 * arm)
+        free_r = arm * (1.0 - 0.6 * max(sp.x for sp in self._prep_w.values()))
+        p["hR"] = Vec3(p["hR"]) + Vec3(0.012 * w1 * still, -0.085 * stride * free_r, 0.035 * abs(stride) * free_r
+                                       + (0.007 * br - 0.007 * spring) * (1.0 - ck))
+        p["rD"] = Vec3(p["rD"]) + Vec3(0.05 * w1 * still - 0.05 * stride * free_r,
+                                       0.16 * free_r - 0.012 * self._acc.y * loose * (1.0 - ck), 0.0)
+
+        # --- split step: unweight on the opponent's contact, land wide and loaded
+        if self._split_t is not None:
+            self._split_t += dt
+            t = self._split_t
+            if t >= 0.36 or clip is not None:
+                self._split_t = None
+            else:
+                p["drop"] += -0.045 * math.sin(math.pi * _c01(t / 0.15)) + 0.085 * math.sin(math.pi * _c01((t - 0.12) / 0.24))
+                p["fR"] = Vec3(p["fR"]) + Vec3(0.05, 0, 0)
+                p["fL"] = Vec3(p["fL"]) - Vec3(0.05, 0, 0)
+
+        if air is not None:
+            self._air_body(p, air)
+        elif self._crouch > 0.01 and clip is None:
+            c = self._crouch
+            p["hL"] = Vec3(p["hL"]) + Vec3(-0.02, -0.10, -0.12) * c
+            p["pelvis"] += Vec3(-14.0 * c, -9.0 * c, 0)
+
+    def _clip_jump(self):
+        c = self.clip
+        if c is not None and c.jump:
+            t0, t1, hh = c.jump
             if t0 < self.clip_t < t1:
                 f = (self.clip_t - t0) / (t1 - t0)
-                jump = 4 * hh * f * (1 - f)
+                return 4 * hh * f * (1 - f)
+        return 0.0
+
+    def _scissor(self):
+        """0 before the stroke in the air (racket leg back), 1 after it (racket leg swung through)."""
+        c = self.clip
+        if c is None:
+            return 0.45
+        return _ss(-0.05, 0.17, self.clip_t - c.contact)
+
+    def _air_legs(self, air):
+        h, vz, v0 = air
+        u = _c01((v0 - vz) / (2.0 * v0))
+        tuck = math.sin(math.pi * _c01(u * 1.05)) ** 0.8
+        s = self._scissor()
+        near = _ss(0.0, 0.22, h)
+        rx, ry, rz = 0.13, -0.30 + 0.56 * s, 0.24 - 0.17 * s
+        lx, ly, lz = -0.12, 0.04 - 0.36 * s, 0.07 + 0.13 * s
+        return {"R": (Vec3(rx, ry * (0.45 + 0.55 * tuck), 0), h + rz * tuck * near, (-34.0 + 22.0 * s) * near),
+                "L": (Vec3(lx, ly * (0.45 + 0.55 * tuck), 0), h + lz * tuck * near, (-22.0 - 10.0 * s) * near)}
+
+    def _air_body(self, p, air):
+        """Hang and arch while waiting for the shuttle, fold forward with the stroke."""
+        h, vz, v0 = air
+        s = self._scissor()
+        k = _ss(0.02, 0.2, h)
+        p["drop"] = p["drop"] * (1.0 - 0.8 * k)
+        if self.clip is None:                          # jumped without a stroke yet: racket loaded, side-on
+            p["pelvis"] += Vec3(-30.0 * k, 7.0 * k, 0)
+            p["chest"] += Vec3(-12.0 * k, 6.0 * k, -4.0 * k)
+        else:
+            p["spine"] += Vec3(0, (6.0 - 11.0 * s) * k, 0)
+            p["chest"] += Vec3(0, (5.0 - 10.0 * s) * k, 0)
+
+    def _meet(self, p, dt, heading):
+        """Racket hand (and a bit of the trunk) goes to where the shuttle really is at contact."""
+        c = self.clip
+        if c is None or self._reach_tgt is None or c.contact > 9.0:
+            self._reach *= max(0.0, 1.0 - dt * 12.0)
+        else:
+            self._reach += (self._reach_tgt - self._reach) * min(1.0, dt * 24.0)
+        if c is None or c.contact > 9.0 or self._reach.lengthSquared() < 1e-5:
+            return
+        t = self.clip_t - c.contact
+        w = _ss(-0.13, -0.02, t) * (1.0 - _ss(0.02, 0.16, t))
+        if w < 0.01:
+            return
+        a = math.radians(-heading)
+        r = self._reach
+        d = Vec3(r.x * math.cos(a) - r.y * math.sin(a), r.x * math.sin(a) + r.y * math.cos(a), r.z) * w
+        # lower or lean the body for part of it, the arm does the rest
+        p["drop"] = _clamp(p["drop"] - 0.35 * d.z, -0.03, 0.6)
+        p["hp"] = Vec3(p["hp"]) + Vec3(0.25 * d.x, 0.25 * d.y, 0)
+        d = Vec3(d.x * 0.75, d.y * 0.75, d.z * 0.65)
+        torso = self._torso_quat(p)
+        torso.invertInPlace()
+        p["hR"] = Vec3(p["hR"]) + torso.xform(d)
+
+    @staticmethod
+    def _torso_quat(p):
+        q = Quat()
+        for k in ("chest", "spine", "pelvis"):
+            r = Quat()
+            r.setHpr(Vec3(*p[k]))
+            q = q * r
+        return q
+
+    # ------------------------------------------------------------ layer 5: gaze
+    def _gaze(self, p, dt, free):
+        ty = tp = None
+        name = self.clip.name if self.clip else ""
+        if self.look_target is not None and not free and name not in EMOTES:
+            lt = self.root.getRelativePoint(self.root.getParent(), self.look_target)
+            hz = 1.62 - p["drop"] + self.jump_h
+            yaw = math.degrees(math.atan2(-lt.x, lt.y))
+            pit = math.degrees(math.atan2(lt.z - hz, max(0.35, math.hypot(lt.x, lt.y))))
+            body_h = p["pelvis"][0] + p["spine"][0] + p["chest"][0]
+            body_p = p["pelvis"][1] + p["spine"][1] + p["chest"][1]
+            ty = _clamp((yaw - body_h + 180.0) % 360.0 - 180.0, -72.0, 72.0)
+            tp = _clamp(pit - body_p * math.cos(math.radians(ty)), -38.0, 46.0)
+        cur = p["head"]
+        w = 0.0 if ty is None else 0.86
+        goal = (cur[0] * (1 - w) + (ty or 0.0) * w, cur[1] * (1 - w) + (tp or 0.0) * w)
+        r = min(1.0, dt * 13.0) if dt > 0.0 else 0.0
+        if dt > 0.0:
+            self._head[0] += (goal[0] - self._head[0]) * r
+            self._head[1] += (goal[1] - self._head[1]) * r
+        p["head"] = Vec3(self._head[0], self._head[1], cur[2])
+
+    def _hold_tension(self, p):
+        """Coiled breathing while a swing is held (charging a smash, waiting to serve)."""
+        if not (self.clip and self.holding and self.hold_timer > 0.0):
+            return
+        ht = self.hold_timer
+        if self.clip.name in SERVES:
+            br = math.sin(ht * 2.3)
+            p["chest"] = Vec3(*p["chest"]) + Vec3(0.0, 1.0 * br, 0.0)
+            p["hR"] = Vec3(p["hR"]) + Vec3(0.0, 0.0, 0.005 * br)
+            return
+        ramp = min(1.0, ht / 0.6)
+        pulse = math.sin(ht * 6.0)
+        p["drop"] = p["drop"] + 0.035 * ramp + 0.004 * pulse
+        p["pelvis"] = Vec3(*p["pelvis"]) + Vec3(-7.0 * ramp, 0, 0)
+        p["chest"] = Vec3(*p["chest"]) + Vec3(-6.0 * ramp, 2.5 * ramp + 0.8 * pulse, 0.0)
+        p["hR"] = Vec3(p["hR"]) + Vec3(0.0, -0.03 * ramp, 0.006 * pulse)
+
+    # ------------------------------------------------------------ layer 6: IK
+    def apply_pose(self, p):
+        jump = p["jump"] + self._clip_jump() + (self._air[0] if self._air else 0.0)
         self.jump_h = jump
         hp = Vec3(p["hp"])
         self.hips.setPos(hp.x, hp.y, HIP_H - p["drop"] + jump)
@@ -407,15 +508,11 @@ class Character(PlayerBody):
         # arms
         for side in ("R", "L"):
             s = self.sh[side]
-            start = s.getPos()
-            tgt = Vec3(p["h" + side])
-            pole = Vec3(p["e" + side])
-            q, ang, _ = two_bone(start, tgt, pole, UPPER, FORE)
+            q, ang, _ = two_bone(s.getPos(), Vec3(p["h" + side]), Vec3(p["e" + side]), UPPER, FORE)
             s.setQuat(q)
             self.el[side].setHpr(0, ang, 0)
         # racket wrist orientation (chest space)
-        D = _norm(p["rD"])
-        z = -D
+        z = -_norm(p["rD"])
         U = Vec3(p["rU"])
         y = U - z * U.dot(z)
         if y.lengthSquared() < 1e-6:
@@ -425,49 +522,53 @@ class Character(PlayerBody):
         y = z.cross(x)
         self.wr["R"].setQuat(self.chest, basis_quat(x, y, z))
         self.wr["L"].setHpr(0, 15, 0)
-        # legs (targets in root space)
-        reach = (THIGH + SHIN) * 0.985
-        # smooth prone factor (0 upright -> 1 horizontal dive) so knees point downward and toes drag
-        prone = max(0.0, min(1.0, (p["drop"] - 0.42) / 0.25))
-        air_toe = min(18.0, max(0.0, jump - 0.05) * 40.0) * (1.0 - prone)
+        self._legs(p)
+
+    def _legs(self, p):
+        root = self.root
+        world = root.getParent()
+        heading = root.getH()
+        fw = self.feet
+        if not fw.ready:
+            rp = root.getPos(); rp.z = 0.0
+            fw.reset(rp, heading, self._wants)
+        reach = (THIGH + SHIN) * 0.990
+        prone = _c01((p["drop"] - 0.42) / 0.25)        # horizontal dive: knees down, toes drag
         for side, sx in (("R", 1), ("L", -1)):
-            f = Vec3(p["f" + side])
-            tgt_root = Vec3(sx * 0.15, 0, ANKLE_H + jump * 0.6) + f
-            tgt_root.z = max(ANKLE_H + (jump * 0.4 if jump > 0 else 0), tgt_root.z)
+            f = fw.feet[side]
+            tgt_root = root.getRelativePoint(world, Vec3(f.pos.x, f.pos.y, 0))
+            tgt_root.z = ANKLE_H + f.z + f.heel
+            yaw = f.yaw - heading
             th = self.thigh[side]
-            start_root = self.root.getRelativePoint(self.hips, th.getPos())
-            # rise onto the toes when the foot is out of reach (no knee snap / sliding)
-            heel = 0.0
+            start_root = root.getRelativePoint(self.hips, th.getPos())
+            # rise onto the toes when the foot is out of reach (no knee snap, no sliding)
+            heel = f.heel
             dd = tgt_root - start_root
             if dd.length() > reach:
-                horiz = Vec3(dd.x, dd.y, 0).length()
+                horiz = min(reach * 0.98, math.hypot(dd.x, dd.y))
                 need_z = math.sqrt(max(0.0, reach * reach - horiz * horiz))
-                raise_z = (-dd.z) - need_z
-                heel = max(0.0, min(0.10, raise_z))
-                tgt_root.z += heel
-            yaw = p["y" + side]
+                raise_z = _clamp((-dd.z) - need_z, 0.0, 0.13)
+                heel += raise_z
+                tgt_root.z += raise_z
             yr = math.radians(yaw)
             fwd = Vec3(-math.sin(yr), math.cos(yr), 0)
-            tgt = self.hips.getRelativePoint(self.root, tgt_root)
-            horiz_d = Vec3(dd.x, dd.y, 0).length()
-            behind = max(0.0, min(1.0, (horiz_d - 0.35) / 0.30)) * prone
-            pole_root = (fwd + Vec3(sx * 0.14, 0, 0.15 * prone)) * (1.0 - behind) + Vec3(sx * 0.35, 0, -0.30) * behind
-            pole = self.hips.getRelativeVector(self.root, pole_root)
+            horiz_d = math.hypot(dd.x, dd.y)
+            behind = _c01((horiz_d - 0.35) / 0.30) * prone
+            # knees track between the toes and the pelvis direction
+            py = math.radians(p["pelvis"][0])
+            kn = _norm(fwd * 0.6 + Vec3(-math.sin(py), math.cos(py), 0) * 0.4)
+            pole_root = (kn + Vec3(sx * 0.10, 0, 0.15 * prone)) * (1.0 - behind) + Vec3(sx * 0.35, 0, -0.30) * behind
+            pole = self.hips.getRelativeVector(root, pole_root)
             start = th.getPos()
+            tgt = self.hips.getRelativePoint(root, tgt_root)
             q, ang, kn_h = two_bone(start, tgt, pole, THIGH, SHIN)
-            if self.root.getRelativePoint(self.hips, kn_h).z < 0.08:
-                pole = self.hips.getRelativeVector(self.root, fwd + Vec3(sx * 0.25, 0.0, 1.2))
+            if root.getRelativePoint(self.hips, kn_h).z < 0.08:
+                pole = self.hips.getRelativeVector(root, fwd + Vec3(sx * 0.25, 0.0, 1.2))
                 q, ang, _ = two_bone(start, tgt, pole, THIGH, SHIN)
             th.setQuat(q)
             self.shin[side].setHpr(0, ang, 0)
-            lifted = tgt_root.z - ANKLE_H - heel - max(0.0, jump * 0.6)
-            fp_ang = self._foot_pitch.get(side, 0.0) * (1.0 - prone)
-            toe = fp_ang - min(35.0, heel * 420.0) - min(12.0, max(0.0, lifted) * 75.0) - air_toe - 122.0 * behind
-            self.foot[side].setHpr(self.root, Vec3(yaw, toe, 0))
-
-    # positions (world helpers)
-    def pos(self):
-        return self.root.getPos()
+            toe = f.pitch * (1.0 - prone) - min(42.0, heel * 400.0) - 122.0 * behind
+            self.foot[side].setHpr(root, Vec3(yaw, toe, 0))
 
 
 # ====================================================================== helpers for the game
@@ -475,12 +576,9 @@ _CONTACT_CACHE = None
 
 
 def measure_contact_offsets():
-    """For each stroke clip, pose a temporary character at clip.contact and return
-    {clip_name: Vec3 sweet-spot position in the character's root space}. Used by the game to know where
-    the racket meets the shuttle (e.g. clear ~ (0.2, 0.3, 2.6)).
-
-    Works without a window (pure scene-graph math).  Includes the jump height for jump_smash.
-    The result is cached; a copy is returned."""
+    """Sweet-spot position (root space, standing height) of every stroke clip at its contact time, so
+    the game knows where the racket meets the shuttle, e.g. clear ~ (0.2, 0.3, 2.6).  A jump adds the
+    athlete's height on top.  Pure scene-graph math, cached; returns a copy."""
     global _CONTACT_CACHE
     if _CONTACT_CACHE is None:
         tmp = NodePath("contact_probe")
@@ -489,10 +587,8 @@ def measure_contact_offsets():
         for name, clip in CLIPS.items():
             if clip.contact >= clip.length:
                 continue
-            c.play(name)
-            c._from = None
-            c.clip_t = clip.contact
-            c.update(0.0, Vec3(0, 0, 0))
+            pose_ = sample_clip(clip, clip.contact)
+            c.apply_pose(pose_)
             out[name] = Vec3(c.sweet.getPos(c.root))
         tmp.removeNode()
         _CONTACT_CACHE = out

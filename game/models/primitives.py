@@ -180,6 +180,14 @@ def quad(w, h, color=(1, 1, 1, 1), name="quad", uv=(1, 1)):
     return _finish(name, vdata, tris)
 
 
+def sprite(w, h, color=(1, 1, 1, 1), name="sprite"):
+    """Upright rectangle in the XZ plane facing -Y: use this (not quad) for billboards."""
+    np = quad(w, h, color, name)
+    np.setP(90)
+    np.flattenLight()
+    return np
+
+
 def tube_path(points, radius, segs=8, color=(1, 1, 1, 1), name="tube", closed=False):
     """Tube following a polyline."""
     n = len(points)

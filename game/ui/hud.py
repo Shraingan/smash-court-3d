@@ -222,6 +222,29 @@ class HudPart:
         h['ai_fill'] = Slice9(ask, T['sharp'], FS)
         h['ai_str'] = TexQuad(ask, T['stripe'], period=0.030)
 
+        # ---------------- first-person footwork arrow (bottom centre): which way to step, how far
+        sg = self.L['hud'].a['bc'].attachNewNode('step_guide')
+        sg.setPos(0, 0, 0.44)
+        h['sg'] = sg
+        self._glow(sg, 0, 0, 0.42, 0.42, (0, 0, 0, 0.34))
+        arrow = sg.attachNewNode('sg_arrow')
+        for off, col in ((0.010, (0.05, 0.05, 0.08, 0.85)), (0.0, (1, 1, 1, 1))):
+            p = Poly(arrow, 7, name='sg_poly')
+            p.set([(0.0, 0.112 + off), (0.060 + off, 0.034 - off * 0.4), (0.024 + off * 0.8, 0.034 - off * 0.4),
+                   (0.024 + off * 0.8, -0.030 - off), (-0.024 - off * 0.8, -0.030 - off),
+                   (-0.024 - off * 0.8, 0.034 - off * 0.4), (-0.060 - off, 0.034 - off * 0.4)], col)
+            p.np.setTwoSided(True)
+        h['sg_arrow'] = arrow
+        dot = Poly(sg, 20, name='sg_dot')
+        dot.set([(0.045 * math.cos(math.pi * i / 10), 0.045 * math.sin(math.pi * i / 10) + 0.02) for i in range(20)],
+                (0.20, 0.86, 0.38, 0.95))
+        dot.np.setTwoSided(True)
+        h['sg_dot'] = dot.np
+        h['sg_txt'] = self._text(sg, '', 0, -0.085, 0.040, fg=WHITE, align='center', center=True)
+        h['sg_a'], h['sg_t'] = 0.0, 0.0
+        sg.setAlphaScale(0)
+        sg.stash()
+
         # ---------------- first-person tactical court minimap (right below AI stamina)
         mm = tr.attachNewNode('minimap')
         mm.setTransparency(TransparencyAttrib.MAlpha)
@@ -292,7 +315,7 @@ class HudPart:
         cone_pts = [(0.0, 0.0)]
         cone_cols = [(1.0, 0.28, 0.34, 0.52)]
         for i in range(10):
-            ang = math.radians(-56.0 + 112.0 * i / 9.0)
+            ang = math.radians(-43.0 + 86.0 * i / 9.0)
             cone_pts.append((cone_r * math.sin(ang), cone_r * math.cos(ang)))
             cone_cols.append((1.0, 0.92, 0.94, 0.12))
         cone.set(cone_pts, cone_cols)
@@ -754,7 +777,8 @@ class HudPart:
             k = h['rally_pop']
             h['rally_num'].setScale(0.034 * (1 + 0.35 * k * k))
         # rally / shot hint / prompt / minimap fades
-        for key, node in (('rally', h['rally']), ('shot', h['shot']), ('prompt', h['prompt']), ('mm', h['mm'])):
+        for key, node in (('rally', h['rally']), ('shot', h['shot']), ('prompt', h['prompt']), ('mm', h['mm']),
+                          ('sg', h['sg'])):
             a, t = h[key + '_a'], h[key + '_t']
             if a != t:
                 a = _approach(a, t, 10.0, dt)
@@ -855,6 +879,12 @@ class HudPart:
             h['shot_txt'].setX(x0 + fw + 0.022)
         h['shot'].unstash()
         h['shot_t'] = 1.0
+
+    def set_controls_visible(self, on):
+        """Open / close the controls panel (first person starts with a clear view)."""
+        self._ensure_hud()
+        if self.hud['ctrl_on'] != on:
+            self.toggle_controls()
 
     def toggle_controls(self):
         self._ensure_hud()

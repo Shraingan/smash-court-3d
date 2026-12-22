@@ -1,0 +1,63 @@
+"""Every gameplay number and shot name in one place."""
+
+TIME_SCALE = 0.80            # simulated seconds per real second
+PHYS_DT = 1.0 / 120.0        # shuttle integration step (same as the solvers: predictions are exact)
+
+# ---------------------------------------------------------------- stamina
+MAX_STAMINA = 100.0
+JUMP_COST = 7.0
+COST = dict(clear=10, flat_clear=9, lift=8, push=7, drop=4, net=3, block=4, drive=7, smash=13, jump_smash=14,
+            serve_high=2, serve_short=1, dive=15, dive_lift=0)
+REGEN_STILL, REGEN_MOVING = 14.5, 8.5
+SPRINT_DRAIN = 16.0
+
+# ---------------------------------------------------------------- shots
+SHOT_NAMES = dict(clear="高远球", flat_clear="平高球", lift="挑球", push="推后场", drop="吊球", net="放网",
+                  block="挡网", drive="平抽", smash="杀球！", jump_smash="跳杀！！", serve_high="发高远球",
+                  serve_short="发网前球", dive_lift="鱼跃救球！")
+AIR_NAMES = dict(clear="起跳高远", flat_clear="起跳平高", drop="起跳吊球")
+SHOT_COLORS = dict(smash=(1.0, 0.55, 0.15, 1), jump_smash=(1.0, 0.3, 0.2, 1), drop=(0.45, 0.9, 1.0, 1),
+                   net=(0.45, 0.9, 1.0, 1), block=(0.45, 0.9, 1.0, 1), dive_lift=(0.24, 0.95, 0.84, 1),
+                   flat_clear=(0.75, 1.0, 0.55, 1))
+SMASHES = ("smash", "jump_smash")
+# landing depth (short, normal, deep) when the player taps S / nothing / W
+DEPTH = dict(clear=(5.15, 5.85, 6.3), flat_clear=(5.0, 5.75, 6.2), lift=(5.0, 5.7, 6.25), push=(4.2, 5.0, 5.7),
+             smash=(2.9, 3.9, 4.9), jump_smash=(2.6, 3.4, 4.4), drop=(1.15, 1.7, 2.4), net=(0.5, 0.75, 1.05),
+             block=(0.9, 1.3, 1.9), drive=(3.6, 4.6, 5.5))
+AIM_X = 2.0                  # lateral target when tapping A / D
+AIM_WINDOW = 0.28            # a direction tapped this long before the shot key still counts
+
+SMASH_SPEED = (52.0, 56.0)   # m/s: ~187 km/h, up to ~389 km/h with a full charge
+JUMP_SPEED = (60.0, 58.0)    # m/s: ~216 km/h, up to ~425 km/h
+CHARGE_TIME = 0.45           # seconds of holding K for a full charge
+AIR_CHARGE_TIME = 0.30       # ... while airborne (there is less time)
+CHARGE_EXTRA = 6.0           # extra stamina at full charge
+
+# ---------------------------------------------------------------- hitting
+REACH = 1.30                 # body-zone radius
+CONTACT_R = 0.95             # radius around the clip's real contact point
+SWING_WAIT = 0.8             # a swing with no shuttle on its way expires after this long
+SWING_LOOKAHEAD = 1.35       # pressed early: the racket waits if the shuttle arrives within this time
+
+# ---------------------------------------------------------------- movement
+RUN_SPEED = 5.4
+SPRINT = 1.28
+ACCEL = 30.0
+AIR_ACCEL = 5.0              # little steering while airborne
+JUMP_H = 0.55                # apex height (m)
+JUMP_CROUCH = 0.075          # loading time before take-off
+JUMP_G = 9.81
+LAND_LAG = 0.14              # seconds of reduced speed after landing
+
+# position assist: small automatic adjusting steps toward the hitting spot (never against the keys)
+ASSIST = {"第三人称": dict(range=0.75, speed=1.7, blend=0.18, reach=0.0, lunge=2.6),
+          "第一人称": dict(range=1.55, speed=3.0, blend=0.42, reach=0.22, lunge=3.6)}
+AI_LUNGE = 2.2               # same final adjusting step for the computer players
+
+# ---------------------------------------------------------------- dive
+DIVE_BURST = 7.4             # initial horizontal lunge speed (m/s)
+DIVE_DUR = 0.94
+DIVE_ACTIVE = 0.42
+
+# ---------------------------------------------------------------- match formats: points, games to win
+FORMATS = {"11分 · 一局": (11, 1), "21分 · 一局": (21, 1), "21分 · 三局两胜": (21, 2)}
