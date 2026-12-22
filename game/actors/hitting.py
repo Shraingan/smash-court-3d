@@ -30,6 +30,7 @@ class Hitting:
         self.g = game
         self.contact_off = measure_contact_offsets()
         self.pending_serve = None
+        self.queued = None           # (shot key, seconds left): pressed during the previous follow-through
 
     # ------------------------------------------------------------------ geometry
     def contact_point(self, a, clip, ahead=0.0):
@@ -83,6 +84,24 @@ class Hitting:
         return (math.hypot(p.x - a.pos.x, p.y - a.pos.y) <= self.reach(a, clip) and 0.06 <= p.z <= 3.12 + z)
 
     # ------------------------------------------------------------------ swings
+    def press(self, kind):
+        """The human pressed a shot key.  If the last stroke is still finishing, remember it briefly."""
+        a = self.g.player
+        self.queued = None
+        if not self.swing(a, kind, charge=kind == "smash") and a.pending is None and a.dive is None \
+                and (kind != "smash" or a.stamina >= C.COST["smash"]):
+            self.queued = [kind, C.INPUT_BUFFER]
+
+    def step_queue(self, dt):
+        if self.queued is None:
+            return
+        self.queued[1] -= dt
+        a = self.g.player
+        if self.queued[1] <= 0.0 or a.pending is not None or a.dive is not None or self.g.state != "rally":
+            self.queued = None
+        elif self.swing(a, self.queued[0], charge=self.queued[0] == "smash"):
+            self.queued = None
+
     def swing(self, a, kind, charge=False):
         """Start stroke `kind` for athlete a, on the ground or in the air."""
         g = self.g
@@ -346,6 +365,7 @@ class Hitting:
     # ------------------------------------------------------------------ serve
     def hold_serve(self, a):
         self.pending_serve = None
+        self.queued = None
         a.char.play("serve_high", hold=True)
 
     def serve(self, a, kind):

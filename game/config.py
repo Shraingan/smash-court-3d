@@ -37,6 +37,7 @@ CHARGE_EXTRA = 6.0           # extra stamina at full charge
 REACH = 1.30                 # body-zone radius
 CONTACT_R = 0.95             # radius around the clip's real contact point
 SWING_WAIT = 0.8             # a swing with no shuttle on its way expires after this long
+INPUT_BUFFER = 0.40          # a shot key pressed during the previous follow-through is kept this long
 SWING_LOOKAHEAD = 1.35       # pressed early: the racket waits if the shuttle arrives within this time
 
 # ---------------------------------------------------------------- movement

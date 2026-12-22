@@ -238,7 +238,7 @@ class Game(ShowBase):
             if self.server_ath is a:
                 self.hitting.serve(a, "high" if kind in ("clear", "smash") else "short")
         elif self.state == "rally":
-            self.hitting.swing(a, kind, charge=kind == "smash")
+            self.hitting.press(kind)
 
     def on_jump(self):
         if not self.paused and self.state == "rally":
@@ -538,6 +538,7 @@ class Game(ShowBase):
             self._step_athletes(dt)
             if self.state == "serve":
                 self.hitting.step_serve()
+            self.hitting.step_queue(dt)
             for a in self.athletes:
                 self.hitting.step(a, dt, rdt)
             self.flight.step(dt)
