@@ -1,8 +1,8 @@
 """Grand Tournament Stadium: lavender court mat, grand championship arena, animated crowd, officials."""
-from . import arena_court as _court
-from . import arena_arch as _arch
-from . import arena_crowd as _crowd
-from . import arena_officials as _officials
+from . import court as _court
+from . import architecture as _arch
+from . import crowd as _crowd
+from . import officials as _officials
 
 COURT_MARGIN = _court.COURT_MARGIN
 MAT_W = _court.MAT_W
@@ -23,10 +23,11 @@ class Arena:
         self.crowd_groups = []
         _court.build_floor(self.root, self.font)
         _court.build_net(self)
-        self._arch = _arch.build_architecture(self.root, self.font)
-        self._crowd = _crowd.CrowdManager(self.root, _arch.LOWER_STANDS, _arch.UPPER_STANDS)
+        self.hall = self.root.attachNewNode("hall")        # everything around the court
+        self._arch = _arch.build_architecture(self.hall, self.font)
+        self._crowd = _crowd.CrowdManager(self.hall, _arch.LOWER_STANDS, _arch.UPPER_STANDS)
         self.crowd_groups = self._crowd.crowd_groups
-        self._officials = _officials.build_officials(self.root, self.font)
+        self._officials = _officials.build_officials(self.hall, self.font)
         self.umpire = self._officials.get("umpire_head")
 
     def net_hit(self, x, strength=1.0):
@@ -38,6 +39,13 @@ class Arena:
         self.flash_col = color
         self.flash.setPos(x, 0, _court._net_top(x) - 0.02)
         self.flash.show()
+
+    def set_dim(self, scale):
+        """Darken the hall and the crowd (first person: shuttle and players must stand out)."""
+        if scale is None:
+            self.hall.clearColorScale()
+        else:
+            self.hall.setColorScale(*scale)
 
     def update(self, dt):
         _court.update_net(self, dt)

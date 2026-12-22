@@ -2,7 +2,7 @@
 import math
 from panda3d.core import (GeomVertexFormat, GeomVertexData, GeomVertexWriter, Geom, GeomTristrips, GeomNode,
                           NodePath, Vec3, TransparencyAttrib, ColorBlendAttrib, PNMImage, Texture, SamplerState)
-from . import meshes as M
+from ..models import primitives as M
 from . import shaders as S
 
 
@@ -135,17 +135,25 @@ class Effects:
             S.unlit(d)
             d.hide()
             self.fp_dots.append(d)
-        self.fp_beacon = M.quad(0.65, 1.10, (1.0, 0.88, 0.24, 0.52), "fp_beacon")
-        self.fp_beacon.reparentTo(self.render)
-        self.fp_beacon.setTexture(self.glow_tex)
-        self.fp_beacon.setP(-90)
-        self.fp_beacon.setBillboardAxis()
-        self.fp_beacon.setTransparency(TransparencyAttrib.MAlpha)
-        self.fp_beacon.setAttrib(ColorBlendAttrib.make(ColorBlendAttrib.MAdd, ColorBlendAttrib.OIncomingAlpha, ColorBlendAttrib.OOne))
-        self.fp_beacon.setDepthWrite(False)
-        self.fp_beacon.setBin("fixed", 8)
-        S.unlit(self.fp_beacon)
-        self.fp_beacon.hide()
+        # first person: where to stand, and a closing timing ring around the shuttle
+        self.fp_spot = M.quad(1.25, 1.25, (1, 1, 1, 1), "fp_spot")
+        self.fp_spot.reparentTo(self.render)
+        self.fp_spot.setTexture(self.ring_tex)
+        self.fp_spot.setTransparency(TransparencyAttrib.MAlpha)
+        self.fp_spot.setDepthWrite(False)
+        self.fp_spot.setBin("fixed", 7)
+        S.unlit(self.fp_spot)
+        self.fp_spot.hide()
+        self.timing = M.sprite(1.0, 1.0, (1, 1, 1, 0.9), "timing")
+        self.timing.reparentTo(self.render)
+        self.timing.setTexture(self.ring_tex)
+        self.timing.setBillboardPointEye()
+        self.timing.setTransparency(TransparencyAttrib.MAlpha)
+        self.timing.setDepthWrite(False)
+        self.timing.setDepthTest(False)
+        self.timing.setBin("fixed", 28)
+        S.unlit(self.timing)
+        self.timing.hide()
 
     def foot_ring(self, key, color):
         r = M.quad(1.1, 1.1, color, "fring")
@@ -187,7 +195,7 @@ class Effects:
             bg.reparentTo(self.render); bg.setTexture(self.ring_tex)
             bg.setTransparency(TransparencyAttrib.MAlpha); bg.setDepthWrite(False); bg.setBin("fixed", 8)
             S.unlit(bg)
-            glow = M.quad(1, 1, (1.0, 0.6, 0.2, 1), "cglow")
+            glow = M.sprite(1, 1, (1.0, 0.6, 0.2, 1), "cglow")
             glow.reparentTo(self.render); glow.setTexture(self.glow_tex); glow.setBillboardPointEye()
             glow.setTransparency(TransparencyAttrib.MAlpha)
             glow.setAttrib(ColorBlendAttrib.make(ColorBlendAttrib.MAdd, ColorBlendAttrib.OIncomingAlpha, ColorBlendAttrib.OOne))
@@ -213,12 +221,11 @@ class Effects:
 
     def burst(self, pos, color=(1, 1, 1, 1), size=0.6, life=0.28, ring=True):
         tex = self.ring_tex if ring else self.glow_tex
-        q = M.quad(1, 1, color, "burst")
+        q = M.sprite(1, 1, color, "burst")
         q.reparentTo(self.render)
         q.setTexture(tex)
         q.setPos(pos)
         q.setBillboardPointEye()
-        q.setP(0)
         q.setTransparency(TransparencyAttrib.MAlpha)
         q.setAttrib(ColorBlendAttrib.make(ColorBlendAttrib.MAdd, ColorBlendAttrib.OIncomingAlpha, ColorBlendAttrib.OOne))
         q.setDepthWrite(False); q.setBin("fixed", 30)
@@ -287,38 +294,39 @@ class Effects:
         self.marker.setPos(pos.x, pos.y, 0.01)
         self.marker.setScale(0.85 + 0.12 * math.sin(t * 10))
 
-    def set_fp_guide(self, start_pos, target_pos, t, visible=True):
-        """In-world glowing floor path + subtle landing beacon so FPV players clearly see where to run."""
+    def set_fp_guide(self, start_pos, target_pos, t, visible=True, ok=False):
+        """Floor path from the player's feet to the spot to hit from; the spot turns green when reached."""
         if not visible or start_pos is None or target_pos is None:
             for d in self.fp_dots:
                 d.hide()
-            self.fp_beacon.hide()
+            self.fp_spot.hide()
             return
         dx = target_pos.x - start_pos.x
         dy = target_pos.y - start_pos.y
         dist = math.hypot(dx, dy)
-        # subtle vertical landing light column so the landing zone stays visible in peripheral vision
-        self.fp_beacon.show()
-        self.fp_beacon.setPos(target_pos.x, target_pos.y, 0.45)
-        pulse = 0.88 + 0.16 * math.sin(t * 7.5)
-        self.fp_beacon.setScale(pulse, 1.0, pulse)
-        if dist < 0.70:
-            for d in self.fp_dots:
-                d.hide()
-            return
+        self.fp_spot.show()
+        self.fp_spot.setPos(target_pos.x, target_pos.y, 0.016)
+        self.fp_spot.setScale(1.0 + 0.07 * math.sin(t * 9.0))
+        self.fp_spot.setColorScale(*((0.30, 1.0, 0.45, 1.0) if ok else (1.0, 0.86, 0.18, 0.95)))
         n = len(self.fp_dots)
-        # animated dots flowing from player's feet -> landing ring along the lavender court floor
         flow = (t * 1.55) % 1.0
         for i, d in enumerate(self.fp_dots):
             f = (i + flow) / n
-            if f < 0.12 or f > 0.94:
+            if dist < 0.70 or f < 0.12 or f > 0.94:
                 d.hide()
                 continue
-            px = start_pos.x + dx * f
-            py = start_pos.y + dy * f
             d.show()
-            d.setPos(px, py, 0.018)
-            sc = 0.78 + 0.55 * f
-            al = 0.55 + 0.42 * math.sin(math.pi * f)
-            d.setScale(sc)
-            d.setColorScale(1.0, 0.94, 0.28, al)
+            d.setPos(start_pos.x + dx * f, start_pos.y + dy * f, 0.018)
+            d.setScale(0.55 + 0.35 * f)
+            d.setColorScale(1.0, 0.94, 0.28, 0.40 + 0.42 * math.sin(math.pi * f))
+
+    def set_timing(self, pos, frac=0.0, hot=False, dist=5.0):
+        """Ring around the incoming shuttle: closes in as contact approaches, green = hit now."""
+        if pos is None:
+            self.timing.hide()
+            return
+        self.timing.show()
+        self.timing.setPos(pos)
+        base = 0.16 + 0.034 * dist                       # roughly constant size on screen
+        self.timing.setScale(base * (1.0 + 2.4 * frac))
+        self.timing.setColorScale(*((0.35, 1.0, 0.45, 1.0) if hot else (1.0, 0.92 - 0.25 * (1 - frac), 0.35, 0.85)))

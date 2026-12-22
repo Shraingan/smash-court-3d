@@ -18,19 +18,14 @@ from panda3d.core import (
     GeomVertexWriter,
     NodePath,
     PNMImage,
-    SamplerState,
     TextNode,
-    Texture,
     TransparencyAttrib,
     Vec3,
 )
 
-try:
-    from game import meshes as M
-    from game import shaders as S
-except ImportError:
-    from . import meshes as M
-    from . import shaders as S
+from ..models import primitives as M
+from ..view import shaders as S
+from .common import tex_from
 
 
 # =============================================================================
@@ -90,18 +85,6 @@ _BOARD_COPY = [
 # =============================================================================
 # Procedural Texture Builders (pure Panda3D PNMImage)
 # =============================================================================
-def _tex_from(img, name, repeat=False, aniso=8):
-    tex = Texture(name)
-    tex.load(img)
-    tex.setMinfilter(SamplerState.FT_linear_mipmap_linear)
-    tex.setMagfilter(SamplerState.FT_linear)
-    tex.setAnisotropicDegree(aniso)
-    wrap = SamplerState.WM_repeat if repeat else SamplerState.WM_clamp
-    tex.setWrapU(wrap)
-    tex.setWrapV(wrap)
-    return tex
-
-
 def _lerp3(a, b, t):
     return (
         a[0] + (b[0] - a[0]) * t,
@@ -140,7 +123,7 @@ def _make_led_board_tex(name, c_left, c_mid, c_right, accent):
             if y <= 1 or y >= h - 2:
                 r, g, b = _lerp3((r, g, b), accent, 0.72)
             img.setXel(x, y, _clamp01(r), _clamp01(g), _clamp01(b))
-    return _tex_from(img, name)
+    return tex_from(img, name)
 
 
 def _make_fascia_tex(name="fascia_led"):
@@ -165,7 +148,7 @@ def _make_fascia_tex(name="fascia_led"):
             elif y >= h - 2:
                 r, g, b = _lerp3((r, g, b), (0.72, 0.48, 1.00), 0.78)
             img.setXel(x, y, _clamp01(r), _clamp01(g), _clamp01(b))
-    return _tex_from(img, name, repeat=True)
+    return tex_from(img, name, repeat=True)
 
 
 def _make_screen_tex(name="giant_screen", variant=0):
@@ -213,7 +196,7 @@ def _make_screen_tex(name="giant_screen", variant=0):
             elif edge_x or edge_y:
                 r, g, b = _lerp3((r, g, b), glow, 0.45)
             img.setXel(x, y, _clamp01(r), _clamp01(g), _clamp01(b))
-    return _tex_from(img, name)
+    return tex_from(img, name)
 
 
 def _make_banner_tex(name, primary, secondary, trim):
@@ -238,7 +221,7 @@ def _make_banner_tex(name, primary, secondary, trim):
             if fx < 0.06 or fx > 0.94 or fy < 0.025 or fy > 0.975:
                 r, g, b = trim
             img.setXel(x, y, _clamp01(r), _clamp01(g), _clamp01(b))
-    return _tex_from(img, name)
+    return tex_from(img, name)
 
 
 def _make_halo_tex(name="spot_halo"):
@@ -260,7 +243,7 @@ def _make_halo_tex(name="spot_halo"):
                 cg = _clamp01(0.90 + 0.09 * core)
                 cb = _clamp01(0.98)
                 img.setXelA(x, y, cr, cg, cb, alpha)
-    return _tex_from(img, name)
+    return tex_from(img, name)
 
 
 def _make_under_medallion_tex(name="jumbo_under_medallion"):
@@ -311,7 +294,7 @@ def _make_under_medallion_tex(name="jumbo_under_medallion"):
                 r, g, b = _lerp3((r, g, b), c_gold, (1.0 - d_star / 0.018) * 0.72)
 
             img.setXel(x, y, _clamp01(r), _clamp01(g), _clamp01(b))
-    return _tex_from(img, name)
+    return tex_from(img, name)
 
 
 # =============================================================================

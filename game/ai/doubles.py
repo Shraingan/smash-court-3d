@@ -8,7 +8,7 @@ import math
 from panda3d.core import Vec3
 
 ATTACKING = ("smash", "jump_smash", "drop", "net", "block", "drive")
-LIFTING = ("clear", "lift", "push", "serve_high", "dive_lift")
+LIFTING = ("clear", "flat_clear", "lift", "push", "serve_high", "dive_lift")
 RUN_SPEED = 4.9
 
 
@@ -155,7 +155,6 @@ class TeamBrain:
         if self.form == "attack" and self.front in mem:
             back = self.partner(self.front)
             rf = ra if self.front is a else rb
-            rk = rb if self.front is a else ra
             lp = rf[1]
             pref = self.front if (lp.y < 3.1 and lp.z < 2.1) else back
         else:

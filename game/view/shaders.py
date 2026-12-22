@@ -56,6 +56,7 @@ uniform float u_gloss;
 uniform float u_spec;
 uniform float u_unlit;
 uniform float u_shadow_on;
+uniform vec3 u_rim;
 uniform vec3 u_spot0;
 uniform vec3 u_spot1;
 in vec3 v_pos;
@@ -116,7 +117,7 @@ void main() {
   }
   float rim = pow(1.0 - max(dot(N, V), 0.0), 3.2) * (0.11 + 0.09 * hemi);
   vec3 sun_col = p3d_LightSource[0].color.rgb;
-  vec3 lit = base.rgb * (amb + extra + sun_col * ndl_wrap * sh) + sun_col * (spec * sh) + spot_spec + rim * u_sky;
+  vec3 lit = base.rgb * (amb + extra + sun_col * ndl_wrap * sh) + sun_col * (spec * sh) + spot_spec + rim * u_sky + pow(1.0 - max(dot(N, V), 0.0), 2.0) * u_rim;
   o_color = vec4(lit, base.a);
 }
 """
@@ -133,6 +134,7 @@ def apply_defaults(np):
     np.setShaderInput("u_spec", 0.18)
     np.setShaderInput("u_unlit", 0.0)
     np.setShaderInput("u_shadow_on", 1.0)
+    np.setShaderInput("u_rim", (0.0, 0.0, 0.0))
     np.setShaderInput("u_spot0", (0.0, -4.0, 11.0))
     np.setShaderInput("u_spot1", (0.0, 4.0, 11.0))
 

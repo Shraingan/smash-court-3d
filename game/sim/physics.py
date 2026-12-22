@@ -111,6 +111,7 @@ def net_clear(p0, v0, margin=0.04):
 # shot table: kind -> (mode, param)
 SHOTS = {
     "clear": ("lob", 36.0),
+    "flat_clear": ("lob", 14.0),      # attacking clear: just above the reach of a standing opponent
     "lift": ("lob", 48.0),
     "push": ("lob", 20.0),
     "drop": ("lob", 6.0),
