@@ -1,4 +1,4 @@
-"""UI theme: poster palette, option lists, texts, easing and colour helpers."""
+"""UI theme: broadcast + poster palette, option lists, texts, easing and colour helpers."""
 import colorsys
 
 
@@ -8,13 +8,11 @@ import colorsys
 RED = (0.90, 0.09, 0.17, 1.0)
 RED_D = (0.64, 0.03, 0.10, 1.0)
 RED_L = (1.00, 0.30, 0.34, 1.0)
-RED_T = (1.00, 0.86, 0.86, 1.0)     # red tint for warnings on paper
 BLUE = (0.07, 0.36, 0.88, 1.0)
-BLUE_D = (0.03, 0.19, 0.56, 1.0)
 BLUE_L = (0.36, 0.62, 1.00, 1.0)
 ORANGE = (0.98, 0.50, 0.06, 1.0)
 VOLT = (1.00, 0.84, 0.05, 1.0)
-INK = (0.075, 0.08, 0.11, 1.0)
+INK = (0.050, 0.058, 0.130, 1.0)
 INK2 = (0.27, 0.30, 0.35, 1.0)
 INK3 = (0.52, 0.55, 0.60, 1.0)
 INK4 = (0.70, 0.72, 0.76, 1.0)
@@ -23,8 +21,17 @@ PAPER = (0.985, 0.985, 0.980, 1.0)
 LIGHT = (0.925, 0.930, 0.940, 1.0)
 LIGHT2 = (0.88, 0.89, 0.905, 1.0)
 LINE = (0.82, 0.83, 0.855, 1.0)
-GOLD = VOLT                         # kept for backwards compatibility
-TXT = INK
+# in-match broadcast package: deep navy panels, white data cells, team accents, one gold highlight
+NAVY = (0.060, 0.072, 0.185, 1.0)
+NAVY_T = (0.082, 0.098, 0.240, 1.0)  # lit top edge of a panel
+NAVY_D = (0.030, 0.036, 0.100, 1.0)
+NAVY_L = (0.150, 0.180, 0.360, 1.0)
+HAIR = (1.0, 1.0, 1.0, 0.13)
+MIST = (0.660, 0.700, 0.840, 1.0)    # secondary text on navy
+GOLD = (0.985, 0.780, 0.290, 1.0)
+TEAM = {'P': (0.890, 0.140, 0.220, 1.0), 'A': (0.120, 0.420, 0.950, 1.0)}
+TEAM_D = {'P': (0.660, 0.050, 0.130, 1.0), 'A': (0.050, 0.250, 0.700, 1.0)}
+PX = 1 / 540.0      # one design pixel (1080p) in aspect2d units
 
 SK = 0.21       # house slant: x shift per unit of height (~12 deg)
 VC = 0.34       # baseline offset (fraction of text scale) that visually centres CJK text on a line
@@ -34,12 +41,12 @@ MODES = ['单打', '双打']
 CONTROL_ROWS = [
     (['W', 'A', 'S', 'D'], '移动'),
     (['Shift'], '冲刺（消耗耐力）'),
-    (['Ctrl'], '鱼跃救球（低球扑救，耗耐力）'),
-    (['J'], '高远球 / 挑球'),
+    (['空格'], '起跳：空中再选 K / J / I / L 出球'),
+    (['Ctrl'], '鱼跃（低球扑救，消耗耐力）'),
+    (['J'], '高远 / 挑球'),
     (['K'], '杀球（按住蓄力）；空中按 = 跳杀'),
     (['L'], '吊球 / 放网'),
-    (['I'], '平高球（高点）/ 平抽（中路）'),
-    (['空格'], '起跳：空中再选 K / J / I / L 出球'),
+    (['I'], '平高（高点）/ 平抽（中路）'),
     (['A', 'D'], '挥拍时点按：落点打左 / 右'),
     (['W', 'S'], '挥拍时点按：落点打深 / 短'),
     (['H'], '落点提示 开 / 关'),
@@ -48,22 +55,13 @@ CONTROL_ROWS = [
     (['F1'], '显示 / 隐藏操作说明'),
     (['Esc'], '暂停'),
 ]
-CONTROL_NOTE = '正手 / 反手根据球的位置自动选择'
-CONTROL_ROWS_COMPACT = [
-    (['W', 'A', 'S', 'D'], '移动'),
-    (['Shift'], '冲刺（耗耐力）'),
-    (['Ctrl'], '鱼跃救球'),
-    (['J'], '高远球 / 挑球'),
-    (['K'], '杀球（按住蓄力）'),
-    (['L'], '吊球 / 放网'),
-    (['I'], '平高球 / 平抽'),
-    (['空格'], '起跳（空中再出球）'),
-    (['A', 'D', 'W', 'S'], '挥拍时点按：选落点'),
-    (['H'], '落点提示'),
-    (['V'], '切换视角'),
-    (['M'], '菜单：单打 / 双打'),
-    (['Esc'], '暂停'),
-]
+CONTROL_NOTE = '挥拍前可随时改键换球路，正手 / 反手自动选择'
+# in-match panel: two short columns and two footer lines
+CONTROL_COLS = (
+    (('WASD', '移动'), ('Shift', '冲刺'), ('空格', '起跳'), ('Ctrl', '鱼跃')),
+    (('J', '高远 / 挑球'), ('K', '杀球（按住蓄力）'), ('L', '吊球 / 放网'), ('I', '平高 / 平抽')),
+)
+CONTROL_TIPS = ('挥拍前可随时改键 · 挥拍时点按 WASD 选落点', 'H 落点提示 · V 视角 · Esc 暂停')
 
 DIFF_DESC = {
     '简单': 'AI 反应较慢，回球以稳为主',
@@ -76,6 +74,7 @@ FORMATS = ['11分 · 一局', '21分 · 一局', '21分 · 三局两胜']
 
 EVENT_NAME = 'FEATHER CUP 2026'
 EVENT_SUB = '男子单打'
+EVENT_ROUND = '决赛'
 
 
 # --------------------------------------------------------------------------------------------
@@ -135,7 +134,7 @@ def _approach(v, target, rate, dt):
 
 
 def _team(color):
-    """Map an arbitrary (dark-UI era) colour onto the poster palette: 'P' red / 'A' blue / 'N' ink."""
+    """Map an arbitrary (dark-UI era) colour onto the team palette: 'P' red / 'A' blue / 'N' ink."""
     c = _c4(color)
     h, s, v = colorsys.rgb_to_hsv(c[0], c[1], c[2])
     if s < 0.22:
@@ -150,11 +149,11 @@ def _vivid(color, heavy=False):
     c = _c4(color)
     h, s, v = colorsys.rgb_to_hsv(c[0], c[1], c[2])
     if s < 0.22:
-        return INK
+        return NAVY_L
     if heavy and (h < 0.075 or h > 0.93):
-        return RED
+        return TEAM['P']
     if 0.52 <= h <= 0.70:
-        return BLUE
+        return TEAM['A']
     if 0.40 <= h < 0.52:            # teal / cyan family -> deep teal
         r, g, b = colorsys.hsv_to_rgb(h, max(s, 0.85), 0.72)
         return (r, g, b, 1.0)
