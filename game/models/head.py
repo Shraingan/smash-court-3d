@@ -39,9 +39,9 @@ STYLES = {
         brow=((0.0130, 0.1215), (0.0400, 0.1330), (0.0570, 0.1285), 0.0070), mouth=(0.0175, 0.0032, 0.0022), grin=0.0062,
         brows=(0.42, 0.25, 0.10, 1), extra="plaster"),
     "curtain": dict(
-        face=(0.98, 0.94, -0.006, -0.3), eye=(0.0345, 0.0186, 0.0110, 0.0096, -0.0004, 0.0048, (0.0098, 0.0122), 0.55),
+        face=(0.98, 0.94, -0.006, -0.3), eye=(0.0345, 0.0188, 0.0092, 0.0098, -0.0006, 0.0050, (0.0098, 0.0124), 0.55),
         iris=((0.24, 0.12, 0.42, 1), (0.72, 0.56, 0.98, 1)),
-        brow=((0.0150, 0.1310), (0.0360, 0.1345), (0.0545, 0.1280), 0.0040), mouth=(0.0115, 0.0012, -0.0010), extra="spot"),
+        brow=((0.0150, 0.1315), (0.0360, 0.1340), (0.0555, 0.1270), 0.0042), mouth=(0.0115, 0.0012, -0.0010), extra="spot"),
 }
 
 
@@ -297,11 +297,12 @@ def _model_face(put, H, st):
     for j, (ra, rb) in enumerate(zip(A, B)):
         w, nr = rows[j][1], []
         for i, (a, b) in enumerate(zip(ra, rb)):
-            q = a * 0.34 + b * 0.22 + Vec3(trig[i][0] * 0.42, trig[i][1] * 0.52, 0.10) * _sst(0.0, 0.03, w)
+            q = a * 0.34 + b * 0.22 + Vec3(trig[i][0] * 0.42, trig[i][1] * 0.52, -0.03) * _sst(0.0, 0.03, w)
             q.normalize()
             nr.append(q)
         nr[0] = nr[-1] = (nr[0] + nr[-1]) * 0.5
         N.append(nr)
+    N[0] = [Vec3(0, 0.45, -0.89)] * (n + 1)
     put(_grid_np(full, N, C, False, "head", T), H, "face")
 
 
@@ -309,7 +310,7 @@ def _model_ears(put, H, st):
     """Simple drawn ear: a flat rounded shell with one soft hollow."""
     w = 0.0765 * st["face"][0]
     n = 20
-    rows = ((0.02, 0.0050, 0.78), (0.30, 0.0050, 0.78), (0.52, 0.0066, 0.84), (0.70, 0.0092, 0.98), (0.86, 0.0086, 1.0),
+    rows = ((0.001, 0.0056, 0.86), (0.30, 0.0056, 0.86), (0.52, 0.0068, 0.90), (0.70, 0.0092, 0.98), (0.86, 0.0086, 1.0),
             (0.97, 0.0052, 1.0), (1.00, 0.0010, 0.97), (0.84, -0.0060, 0.90))
     for sx in (1, -1):
         ear = H.attachNewNode("ear")
@@ -377,10 +378,10 @@ class _Mane:
                 lat = min(89.9, h0 + (89.9 - h0) * (j / rows) ** 0.9)
                 t = thick(lon, lat)
                 pr.append(_hull(lon, lat, -0.0020 if j == 0 else t * _sst(-0.6, 2.2, j))[0])
-                c = _mixc(self.lo, self.mid, _sst(h0, h0 + 50.0, lat))
+                c = _mixc(self.lo, self.mid, 0.45 * _sst(h0, h0 + 50.0, lat))
                 if side is not None:
                     c = _mixc(side, c, _sst(30.0, 36.0, lat))
-                cr.append(_mixc(c, self.shine, 0.22 * _g(lat - 56.0, 7.0)))
+                cr.append(_mixc(c, self.shine, 0.10 * _g(lat - 56.0, 7.0)))
             P.append(pr); C.append(cr)
         N = _normals(P, lambda i, j: P[j][i] - _HC, True)
         self.put(_grid_np(P, N, C, True, "cap"), self.H, "mane")
@@ -406,7 +407,7 @@ class _Mane:
         c = _Curve([(i / (len(pts) - 1),) + tuple(p) for i, p in enumerate(pts)])
         self._strand([Vec3(*c(k / m)) for k in range(m + 1)], [up] * (m + 1), w, flat, root, tone, sharp)
 
-    RING = ((-1.0, 0.0), (-0.62, 0.62), (-0.10, 1.0), (0.10, 1.0), (0.62, 0.62), (1.0, 0.0), (0.45, -0.45), (-0.45, -0.45))
+    RING = ((-1.0, -0.40), (-0.88, 0.28), (-0.50, 0.80), (0.0, 1.0), (0.50, 0.80), (0.88, 0.28), (1.0, -0.40), (0.0, -0.55))
 
     def _strand(self, pts, ups, w, flat, root, tone, sharp):
         m = len(pts) - 1
@@ -427,10 +428,10 @@ class _Mane:
             pr, nr, cr = [], [], []
             for bx, u in self.RING:
                 pr.append(pts[k] + b * (ww * bx) + n * (hh * u))
-                q = n * (0.9 if u >= 0 else -0.8) + b * (bx * (0.75 if u >= 0 else 0.4)) + t * (0.9 * f ** 3)
+                q = n * (0.9 if u > 0 else 0.35 if bx else -1.0) + b * (bx * 0.80) + t * (0.9 * f ** 3)
                 q.normalize()
                 nr.append(q)
-                c = _mixc(body, self.shine, glow * (1.0 - 0.8 * abs(bx))) if u > 0 else _mixc(body, self.lo, 0.35 if u == 0 else 0.9)
+                c = _mixc(body, self.shine, glow * (1.0 - 0.8 * abs(bx))) if u > 0 else _mixc(body, self.lo, 0.65)
                 cr.append(c)
             P.append(pr); N.append(nr); C.append(cr)
         self.put(_grid_np(P, N, C, True, "clump"), self.H, "mane")
@@ -459,7 +460,6 @@ def _hair_spiky(M, headband):
                     sharp=1.8, m=9, tone=M.rnd(-0.15, 0.30))
     M.clump((180, 60), (176, 18), 0.0300, h0=0.002, h1=0.040, bulge=0.006, root=0.7, sharp=1.8, tone=0.2)
     M.clump((176, 80), (188, 48), 0.0300, h0=0.002, h1=0.056, bulge=0.006, root=0.7, sharp=1.8)
-    M.clump((-8, 84), (24, 74), 0.0280, h0=0.004, h1=0.046, bulge=0.004, root=0.7, sharp=1.8, tone=0.2)
     # fringe over the band
     for lon0, lon1, la, w, h in ((-54, -70, 8, 0.0215, 0.030), (-36, -47, 3, 0.0215, 0.024), (-15, -23, 12, 0.0220, 0.024),
                                  (5, 3, 1, 0.0205, 0.021), (24, 30, 10, 0.0215, 0.024), (44, 55, 4, 0.0215, 0.028)):
@@ -477,33 +477,39 @@ def _hair_swept(M, headband):
         M.clump((s * 66, 24), (s * 68, -34), 0.0110, h0=0.002, h1=0.005, bulge=0.002, tone=-0.2)
     # over the crown to the tail
     for k, lon in enumerate((-66, -46, -30, -14, 4, 22, 42, 62)):
-        M.clump((lon, 44 + 0.10 * abs(lon - 4)), (180 - lon * 0.10, 36), 0.0215, h0=0.001, h1=0.010, bulge=0.012, m=11, root=0.62, sharp=4.0, flat=0.40,
+        M.clump((lon, 44 + 0.10 * abs(lon - 4)), (180 - lon * 0.10, 36), 0.0215, h0=0.000, h1=0.010, bulge=0.012 + 0.002 * (k % 2), m=11, root=0.62, sharp=4.0, flat=0.38,
                 arc=True, tone=0.14 if k % 2 else -0.08)
     # fringe from the parting on the left across the forehead
-    for a, b, w, h, cu in (((-22, 64), (66, 4), 0.0230, 0.013, 6), ((-24, 58), (50, -4), 0.0220, 0.012, 4), ((-26, 52), (31, -3), 0.0215, 0.011, 2),
-                           ((-28, 48), (9, 2), 0.0200, 0.010, 0), ((-30, 64), (-68, 0), 0.0220, 0.013, -4), ((-30, 54), (-50, -4), 0.0205, 0.011, -4),
-                           ((-30, 46), (-24, 10), 0.0140, 0.009, 0)):
-        M.clump(a, b, w, h0=0.004, h1=h, bulge=0.013, m=9, curl=cu, tone=0.15 if w in (0.0230, 0.0215, 0.0205) else -0.05)
+    for a, b, w, h, cu in (((-30, 40), (-25, 6), 0.0150, 0.007, 0), ((-25, 42), (8, 0), 0.0205, 0.009, 0), ((-21, 50), (30, -4), 0.0220, 0.012, 3),
+                           ((-17, 59), (49, -5), 0.0230, 0.015, 5), ((-12, 68), (66, 4), 0.0240, 0.018, 6), ((-39, 47), (-50, -5), 0.0205, 0.010, -3),
+                           ((-44, 60), (-68, 0), 0.0225, 0.013, -4)):
+        M.clump(a, b, w, h0=-0.002, h1=h, bulge=0.006 + h, m=14, curl=cu, root=0.5, flat=0.38, tone=0.15 if w in (0.0205, 0.0230, 0.0150) else -0.05)
     # the tail: a swinging bundle that ends in three tips
     tie = _hull(180, 30, 0.012)[0]
     M.put(_ell(0.0150, 0.0110, 0.0150, 14, 8, (0.93, 0.93, 0.95, 1.0), "tie"), M.H, "mane", pos=tie, hpr=Vec3(0, 25, 0))
     for dx, dz, w, ln in ((0.000, 0.002, 0.0260, 1.0), (0.015, 0.0, 0.0220, 0.84), (-0.015, 0.0, 0.0220, 0.92), (0.004, -0.010, 0.0240, 0.74), (-0.006, 0.012, 0.0220, 0.80)):
         q = tie + Vec3(dx * 0.3, -0.004, dz * 0.5)
         M.free([q, q + Vec3(dx * 0.8, -0.028, 0.016 + dz), q + Vec3(dx * 1.7, -0.056 * ln, -0.008 * ln + dz), q + Vec3(dx * 1.8 + 0.004, -0.068 * ln, -0.060 * ln),
-                q + Vec3(dx * 1.4 + 0.010, -0.080 * ln, -0.120 * ln)], Vec3(0, -0.9, 0.45), w, flat=0.55, root=0.36, sharp=2.6, tone=0.15 if dx == 0 else -0.05, m=11)
+                q + Vec3(dx * 1.4 + 0.010, -0.080 * ln, -0.120 * ln)], Vec3(0, -0.9, 0.45), w, flat=0.55, root=0.55, sharp=2.2, tone=0.15 if dx == 0 else -0.05, m=11)
 
 
 def _hair_quiff(M, headband):
     shaved = (0.30, 0.19, 0.12, 1.0)
-    M.cap(((0, 30), (28, 29), (44, 24), (57, 9), (66, -12), (75, -18), (85, -11), (94, -8), (103, -12), (114, -24), (134, -34), (180, -38)),
+    M.lo = _mixc(shaved, M.mid, 0.25)                              # dark roots
+    M.cap(((0, 25), (28, 24), (44, 19), (57, 5), (66, -10), (75, -14), (85, -11), (94, -8), (103, -12), (114, -24), (134, -34), (180, -38)),
           lambda lon, lat: _lerp(0.0028, 0.0080, _sst(26, 40, lat)), side=shaved)
     # swept up from the forehead and over to one side
     for lon0, lat0, lon1, lat1, w, h in (
-            (-46, 30, -66, 60, 0.0215, 0.030), (-30, 28, -34, 66, 0.0235, 0.046), (-12, 27, 6, 66, 0.0240, 0.056), (8, 27, 38, 62, 0.0240, 0.058),
-            (28, 28, 62, 52, 0.0230, 0.048), (46, 30, 78, 40, 0.0210, 0.034),
+            (-47, 23, -70, 56, 0.0210, 0.030), (-31, 23, -38, 64, 0.0230, 0.044), (-14, 23, 2, 66, 0.0235, 0.056), (5, 23, 34, 62, 0.0240, 0.060),
+            (24, 23, 60, 52, 0.0225, 0.050), (42, 24, 78, 38, 0.0205, 0.036),
             (-44, 48, -70, 74, 0.0250, 0.036), (-14, 46, 20, 82, 0.0270, 0.054), (18, 46, 70, 70, 0.0270, 0.052), (48, 46, 92, 50, 0.0250, 0.040),
             (-60, 66, -120, 70, 0.0270, 0.034), (10, 66, 120, 76, 0.0280, 0.046), (60, 62, 108, 56, 0.0270, 0.040)):
-        M.clump((lon0, lat0), (lon1, lat1), w, h0=0.000, h1=h, bulge=0.012, m=10, root=0.36, tone=M.rnd(-0.1, 0.35), sharp=1.8, flat=0.5)
+        M.clump((lon0, lat0), (lon1, lat1), w, h0=-0.004, h1=h, bulge=0.014, m=10, root=0.40, tone=M.rnd(-0.1, 0.35), sharp=1.8, flat=0.5)
+    for lon, up, w, h in ((-39, 24, 0.0120, 0.020), (-23, 28, 0.0130, 0.026), (-5, 22, 0.0120, 0.026), (14, 30, 0.0140, 0.032), (33, 24, 0.0125, 0.026)):
+        M.clump((lon, 20), (lon * 1.1 + 9, 20 + up), w, h0=-0.001, h1=h, bulge=0.006, m=7, root=0.55, tone=M.rnd(0.0, 0.4), sharp=1.7)
+    side = _Mane(M.put, M.H, shaved, 5)
+    for s in (1, -1):                                               # sideburns
+        side.clump((s * 71, 8), (s * 73, -34), 0.0125, h0=-0.0025, h1=-0.0020, bulge=0.0, m=6, root=0.95, sharp=3.0, flat=0.30)
     # longer hair over the shaved sides and back
     for lon, lat1, w in ((74, 26, 0.0240), (98, 22, 0.0260), (124, 20, 0.0270), (150, 18, 0.0270), (-74, 26, 0.0240), (-98, 22, 0.0260), (-124, 20, 0.0270), (-150, 18, 0.0270), (180, 16, 0.0280)):
         M.clump((lon * 0.92, 74), (lon + M.rnd(-4, 8), lat1), w, h0=0.004, h1=0.018, bulge=0.012, m=9, root=0.60, tone=M.rnd(-0.1, 0.3), sharp=2.0)
@@ -513,13 +519,14 @@ def _hair_curtain(M, headband):
     M.cap(_BOB, lambda lon, lat: 0.0060)
     for s in (1, -1):
         for lon, la in ((75, -52), (93, -54), (112, -56), (131, -58), (150, -60), (169, -62)):             # darker layer underneath
-            M.clump((s * lon, 30), (s * lon, la), 0.0200, h0=0.003, h1=0.004, bulge=0.003, m=8, tone=-0.6, sharp=3.0)
-        # long curtains leave the middle parting one behind the other
-        for a, b, w, h, cu, tone in (((3, 46), (24, 8), 0.0150, 0.009, 5, 0.25), ((3, 54), (41, -14), 0.0215, 0.011, 7, 0.0), ((4, 63), (54, -40), 0.0235, 0.012, 8, 0.2),
-                                     ((6, 72), (68, -58), 0.0245, 0.013, 6, -0.05), ((10, 81), (84, -64), 0.0255, 0.013, 3, 0.15), ((40, 87), (102, -62), 0.0260, 0.013, 0, -0.08),
-                                     ((110, 87), (121, -68), 0.0260, 0.013, 0, 0.15), ((150, 83), (141, -68), 0.0265, 0.013, 0, -0.05), ((168, 78), (161, -72), 0.0260, 0.013, 0, 0.12)):
-            M.clump((s * a[0], a[1]), (s * b[0], b[1]), w, h0=0.003, h1=h, bulge=0.014, m=12, curl=s * cu, root=0.5, tone=tone, sharp=2.4)
-    M.clump((180, 74), (180, -74), 0.0260, h0=0.003, h1=0.013, bulge=0.014, m=12, root=0.5, tone=-0.05, sharp=2.4)
+            M.clump((s * lon, 66), (s * lon, la), 0.0230, h0=0.003, h1=0.004, bulge=0.004, m=9, tone=-0.6, sharp=3.0, flat=0.3)
+        # long curtains: the front ones leave the middle parting, the others fan out from the crown
+        for k, (a, b, w, cu) in enumerate((((166, 86), (160, -73), 0.0270, 0), ((140, 86), (141, -69), 0.0270, 0), ((112, 86), (123, -70), 0.0270, 0),
+                                           ((85, 85), (106, -64), 0.0265, 0), ((52, 83), (89, -66), 0.0265, 2), ((14, 77), (74, -60), 0.0265, 5),
+                                           ((6, 67), (59, -50), 0.0260, 8), ((3, 56), (43, -22), 0.0230, 8), ((3, 47), (29, 4), 0.0160, 5))):
+            M.clump((s * a[0], a[1]), (s * b[0], b[1]), w, h0=0.000, h1=0.0080 + 0.0010 * k, bulge=0.0150 + 0.0012 * k, m=15, curl=s * cu, root=0.42,
+                    tone=0.16 if k % 2 == 0 else -0.06, sharp=2.4, flat=0.38)
+    M.clump((180, 86), (180, -76), 0.0275, h0=0.000, h1=0.012, bulge=0.017, m=15, root=0.42, tone=0.05, sharp=2.4, flat=0.38)
 
 
 _HAIR = {"spiky": (_hair_spiky, 11), "swept": (_hair_swept, 19), "quiff": (_hair_quiff, 23), "curtain": (_hair_curtain, 31)}

@@ -34,11 +34,12 @@ _MATS = {
     "hair": (38.0, 0.26), "shoe": (64.0, 0.46), "sole": (22.0, 0.16), "eye": (120.0, 0.90),
     "terry": (6.0, 0.04), "band": (10.0, 0.08), "face": (12.0, 0.03), "mane": (26.0, 0.08),
 }
-# materials with their own ambient light: skin and hair are kept bright and soft, the face is almost flat
+# Materials with their own ambient light.  Overhead sun and lamps would burn out the top of pale skin and leave the
+# front dull, so skin gets its ambient light from below and no lamps: soft, almost even, like a drawn character.
 _FAR = (0.0, 0.0, 400.0)
 _LIGHTS = {
-    "skin": dict(u_sky=(0.62, 0.61, 0.64), u_ground=(0.52, 0.47, 0.45)),
-    "face": dict(u_sky=(0.90, 0.86, 0.85), u_ground=(0.82, 0.75, 0.73), u_spot0=_FAR, u_spot1=_FAR, u_shadow_on=0.0),
+    "skin": dict(u_sky=(0.36, 0.34, 0.36), u_ground=(0.92, 0.85, 0.82), u_spot0=_FAR, u_spot1=_FAR),
+    "face": dict(u_sky=(0.70, 0.67, 0.67), u_ground=(1.04, 0.97, 0.95), u_spot0=_FAR, u_spot1=_FAR, u_shadow_on=0.0),
     "mane": dict(u_sky=(0.60, 0.60, 0.66), u_ground=(0.50, 0.46, 0.48)),
     "band": dict(u_sky=(0.70, 0.70, 0.74), u_ground=(0.66, 0.64, 0.66)),
 }
