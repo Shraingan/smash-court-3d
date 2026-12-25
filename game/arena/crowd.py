@@ -55,7 +55,7 @@ _BANNERS = [("加油", (0.80, 0.10, 0.14), (1.0, 0.92, 0.45)), ("必胜", (0.13,
             ("好球！", (0.97, 0.80, 0.24), (0.50, 0.07, 0.16)), ("冲鸭", (0.96, 0.95, 0.98), (0.42, 0.20, 0.72))]
 _FONTS = [("C:/Windows/Fonts/msyhbd.ttc", 0), ("C:/Windows/Fonts/msyh.ttc", 0), ("C:/Windows/Fonts/simhei.ttf", 0),
           ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 2)]
-_ATLAS = None
+_ATLAS = _MAKER = None
 
 
 def _rect(img, x, y, w, h, col):
@@ -147,12 +147,48 @@ def _draw_shirts(img):
         ox = k * _C
         _rect(img, ox, y0, _C, _C, jac)
         for r in range(110):                                                   # V opening over the tee
-            h = 3 + min(9, r // 3)
-            _rect(img, ox + 64 - h, y0 + r + 18, 2 * h, 1, tee)
-            for s in (-1, 1):
-                _rect(img, ox + 64 + s * (h + 2) - 2, y0 + r + 18, 4, 1, tuple(c * 0.66 for c in jac))
+            h = 2.5 + min(9.5, r * 0.4)
+            _span(img, ox + 64 - h - 3, ox + 64 + h + 3, y0 + r + 18, tuple(c * 0.66 for c in jac))
+            _span(img, ox + 64 - h, ox + 64 + h, y0 + r + 18, tee)
         for x in (38, 84):
             _rect(img, ox + x, y0 + 84, 10, 2, tuple(c * 0.6 for c in jac))
+
+
+def _span(img, x0, x1, y, col):
+    """One pixel row from x0 to x1 with smooth ends."""
+    a, b = math.ceil(x0), math.floor(x1)
+    if b > a:
+        _rect(img, a, y, b - a, 1, col)
+    for x, k in ((a - 1, a - x0), (b, x1 - b)):
+        if k > 0.0:
+            c = img.getXel(x, y)
+            img.setXel(x, y, *(c[i] + (col[i] - c[i]) * k for i in range(3)))
+
+
+_FONT_PX = 80
+
+
+def _draw_text(img, s, cx, base, px, col):
+    """Centred text with its baseline at y = base; skipped when no CJK font is installed."""
+    global _MAKER
+    if _MAKER is None:                                                         # opening the font is the slow part
+        font = next(((p, i) for p, i in _FONTS if os.path.exists(p)), None)
+        _MAKER = PNMTextMaker(Filename.fromOsSpecific(font[0]), font[1]) if font else False
+        if _MAKER:
+            _MAKER.setPixelSize(_FONT_PX)
+            _MAKER.setAlign(PNMTextMaker.A_center)
+            _MAKER.setFg((1, 1, 1, 1))
+    if not _MAKER or not _MAKER.isValid():
+        return
+    w, h, k = _FONT_PX * (len(s) + 1), _FONT_PX * 3 // 2, px / _FONT_PX
+    big = PNMImage(w, h, 3)
+    _MAKER.generateInto(s, big, w // 2, _FONT_PX)
+    mask = PNMImage(int(w * k), int(h * k), 3)
+    mask.boxFilterFrom(0.5, big)
+    ink = PNMImage(mask.getXSize(), mask.getYSize(), 4)
+    ink.fill(*col)
+    ink.copyChannel(mask, 0, 3)
+    img.blendSubImage(ink, int(cx - w * k / 2), int(base - _FONT_PX * k))
 
 
 def _atlas():
@@ -164,36 +200,27 @@ def _atlas():
     for k in range(_FACES):
         _draw_face(img, k)
     _draw_shirts(img)
-    font = next(((p, i) for p, i in _FONTS if os.path.exists(p)), None)
-
-    def text(s, cx, base, px, col):
-        maker = PNMTextMaker(Filename.fromOsSpecific(font[0]), font[1]) if font else None
-        if maker is not None and maker.isValid():                              # one per size: glyphs are cached
-            maker.setPixelSize(px)
-            maker.setAlign(PNMTextMaker.A_center)
-            maker.setFg((*col, 1))
-            maker.generateInto(s, img, int(cx), int(base))
-    text("8", 3 * _C + 64, _C + 76, 52, (0.36, 0.36, 0.42))                    # jersey number
+    _draw_text(img, "8", 3 * _C + 64, _C + 76, 52, (0.36, 0.36, 0.42))                    # jersey number
     y0 = 2 * _C
     for k, (s, bg, fg) in enumerate(_BANNERS):
         _rect(img, k * 256, y0, 256, _C, fg)
         _rect(img, k * 256 + 7, y0 + 7, 242, _C - 14, bg)
-        text(s, k * 256 + 128, y0 + 96, 92 if len(s) < 3 else 74, fg)
+        _draw_text(img, s, k * 256 + 128, y0 + 96, 92 if len(s) < 3 else 74, fg)
     y0 = 3 * _C
     for k, (a, b) in enumerate((((0.84, 0.13, 0.16), (1.0, 0.86, 0.36)), ((0.13, 0.32, 0.78), (0.95, 0.96, 1.0)))):
         ox = k * _C                                                            # flags: striped border, one word
         _rect(img, ox, y0, _C, _C, a)
         for y, h, c in ((0, 12, b), (17, 5, b), (106, 5, b), (116, 12, b)):
             _rect(img, ox, y0 + y, _C, h, c)
-        text("胜燃"[k], ox + 64, y0 + 90, 72, b)
+        _draw_text(img, "胜燃"[k], ox + 64, y0 + 90, 72, b)
     ox = 2 * _C                                                                # paper fan
     _rect(img, ox, y0, _C, _C, (0.96, 0.90, 0.80))
     _blob(img, ox + 64, y0 + 64, 50, 50, (0.86, 0.22, 0.24), 0.8)
     _blob(img, ox + 64, y0 + 64, 42, 42, (0.99, 0.95, 0.88), 0.8)
-    text("赞", ox + 64, y0 + 88, 66, (0.80, 0.14, 0.18))
+    _draw_text(img, "赞", ox + 64, y0 + 88, 66, (0.80, 0.14, 0.18))
     _rect(img, 512, y0, 512, _C, (0.98, 0.84, 0.36))
     _rect(img, 512, y0 + 7, 512, _C - 14, (0.74, 0.07, 0.12))
-    text("极速羽球 全场加油", 768, y0 + 84, 56, (1.0, 0.92, 0.50))
+    _draw_text(img, "极速羽球 全场加油", 768, y0 + 84, 56, (1.0, 0.92, 0.50))
     _ATLAS = tex_from(img, "crowd_atlas", aniso=4)
     sampler = SamplerState(_ATLAS.getDefaultSampler())
     sampler.setMaxLod(4)                                                       # deeper mips would mix cells
