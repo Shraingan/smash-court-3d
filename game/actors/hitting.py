@@ -31,6 +31,13 @@ LOW_CLIPS = ("lift", "net", "bh_lift", "drive", "bh_drive")
 # (contact height, side) that leads to each clip: other keys switch within the same zone
 CLIP_ZONE = {"clear": (2.5, 0.3), "smash": (2.5, 0.3), "jump_smash": (2.5, 0.3), "drop": (2.5, 0.3), "bh_high": (2.5, -0.5),
              "drive": (1.3, 0.3), "bh_drive": (1.3, -0.5), "lift": (0.5, 0.3), "net": (0.5, 0.3), "bh_lift": (0.5, -0.5)}
+# where the racket head can be led for each stroke (Character.reach_for): a ball in body space, x y z radius and
+# flattening of the height.  Fitted to the arm, hips and lean of the figure; standing still, without a step
+REACH_BALL = {"clear": (0.12, 0.03, 0.00, 2.25, 0.78), "smash": (0.12, 0.17, 1.45, 1.79, 1.29),
+              "jump_smash": (0.11, 0.20, 0.62, 2.03, 0.92), "drop": (0.11, 0.05, 1.18, 1.92, 1.11),
+              "bh_high": (-0.25, -0.03, 0.82, 2.03, 1.02), "drive": (0.32, 0.42, 1.20, 1.57, 0.40),
+              "bh_drive": (-0.12, 0.45, 1.51, 1.64, 0.92), "lift": (0.40, 0.77, 0.87, 1.64, 0.58),
+              "net": (0.40, 0.84, 1.45, 1.75, 0.78), "bh_lift": (-0.35, 0.99, 0.67, 1.68, 1.25)}
 
 
 class Hitting:
@@ -68,11 +75,11 @@ class Hitting:
         return C.ASSIST[self.g.view_name]["lunge"] if a is self.g.player else C.AI_LUNGE
 
     def _meeting(self, a, kind, cur=None, tmin=0.0, only=None):
-        """Best way to play the incoming shuttle with key `kind`: (seconds from now, clip, stretch) or None.
+        """Best way to play the incoming shuttle with key `kind`: (seconds from now, clip, metres out of reach) or None.
 
-        Every moment from tmin on is judged with the stroke that fits height and side there: how far the
-        racket would still have to stretch, how long it takes, and whether the swing under way (cur) can go on.
-        only = consider nothing but this clip."""
+        Every moment from tmin on is judged with the stroke that fits height and side there: is it within reach,
+        how far is it from the stroke's natural contact point, how long does it take, and can the swing under way
+        (cur) go on.  only = consider nothing but this clip."""
         g = self.g
         path = g.predict_path
         if not path:
@@ -98,11 +105,12 @@ class Hitting:
             step = lunge * min(dt, 0.4)
             for clip in (fit,) if cur is None or cur == fit or only else (fit, cur):
                 off = self.contact_off[clip]
-                dz = p.z - z - off.z
-                need = max(0.0, math.hypot(lx - off.x, ly - off.y) - step) + (1.8 * dz if dz > 0.0 else -0.7 * dz)
-                cost = need + 0.6 * dt + (0.2 if cur is not None and clip != cur else 0.0)
+                bx, by, bz, r, flat = REACH_BALL[clip]
+                far = max(0.0, math.hypot(math.hypot(lx - bx, ly - by) - step, (p.z - z - bz) * flat) - r)
+                cost = (2.0 * far + 0.3 * max(0.0, math.hypot(lx - off.x, ly - off.y) - step) + 0.4 * abs(p.z - z - off.z)
+                        + 0.6 * dt + (0.2 if cur is not None and clip != cur else 0.0))
                 if cost < least:
-                    best, least = (dt, clip, need), cost
+                    best, least = (dt, clip, far), cost
         return best
 
     def shuttle_at(self, t):
@@ -471,14 +479,14 @@ class Hitting:
             return False
         # a late swing takes a short backswing, but it always needs some time
         m = self._meeting(a, pend["kind"], pend["clip"], min(C.MIN_SWING, max(dt, left / C.SWING_RATE)))
-        if m is None or m[2] > C.STRETCH + 1.0:
+        if m is None or m[2] > C.STRETCH + 1.5:
             return False
-        eta, clip, stretch = m
+        eta, clip, far = m
         if clip != pend["clip"]:
             self._retarget(a, clip)
             left = c.clip.contact - c.clip_t
         pend["t"], pend["eta"] = g.sim_time + eta, eta
-        if stretch > C.STRETCH and eta > C.WHIP_TIME + dt:
+        if far > C.STRETCH and eta > C.WHIP_TIME + dt:
             return True                         # not in reach yet: decide when the whip begins
         if min(left, eta) <= C.WHIP_TIME + 0.5 * dt:
             pend["fixed"] = True
