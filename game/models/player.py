@@ -17,8 +17,8 @@ from .. import boot
 from .head import build_head
 from ..anim.skeleton import FORE, HIP_H, SHIN, SHOULDER, THIGH, UPPER
 from .surface import (
-    GUM_SOLE, HAIR, SHORTS, SKIN, SOCK, TAU, _Bend, _Canvas, _Curve, _PSurf, _Prof, _Rng, _Soft, _cdist,
-    _col, _curve1, _ell, _g, _grid_np, _lerp, _lum, _material, _mixc, _mulc, _normals, _span, _sst, _tube, _wrap_pi)
+    GUM_SOLE, HAIR, SHORTS, SKIN, SOCK, TAU, _Bend, _Canvas, _Curve, _PSurf, _Prof, _Soft, _cdist,
+    _col, _curve1, _g, _grid_np, _lerp, _lum, _material, _mixc, _mulc, _span, _sst, _tube, _wrap_pi)
 
 LHAND_H = -90.0
 NEUTRAL = (0.93, 0.93, 0.93, 1.0)       # skin is modelled in grey tints; each player's tone is a colour scale

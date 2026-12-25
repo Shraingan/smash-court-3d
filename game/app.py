@@ -45,7 +45,7 @@ WHITE, GOLD = (0.98, 0.98, 0.98, 1), (1.0, 0.82, 0.15, 1)
 # key: side, team, name, shirt, accent, look, foot ring, racket swoosh
 CAST = {
     "P": (-1, "P", "player", RED, WHITE, dict(number="1", headband=WHITE,
-                                              hair=(0.11, 0.13, 0.22, 1), skin=(0.90, 0.83, 0.78, 1)),
+                                              hair=(0.11, 0.13, 0.22, 1), skin=(0.91, 0.81, 0.78, 1)),
           (1.0, 0.78, 0.15, 0.70), (1.0, 0.9, 0.7, 0.5)),
     "T": (-1, "P", "mate", RED, WHITE, dict(number="2", racket_variant="jade",
                                             hair=(0.52, 0.20, 0.10, 1), skin=(0.91, 0.86, 0.84, 1)),

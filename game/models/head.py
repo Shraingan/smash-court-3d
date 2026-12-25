@@ -10,7 +10,6 @@ longitude 0 = forehead, + towards +X, 180 = back of the head; latitude 0 = level
 import math
 from panda3d.core import SamplerState, Vec3
 from .. import boot
-from ..view import shaders as _S
 from .surface import (
     TAU, _Canvas, _Curve, _Rng, _cdist, _col, _curve1, _ell, _g, _grid_np, _lerp, _mixc, _mulc, _normals, _sst, _tube)
 
@@ -34,7 +33,7 @@ STYLES = {
         iris=((0.03, 0.22, 0.16, 1), (0.40, 0.86, 0.52, 1)),
         brow=((0.0140, 0.1310), (0.0380, 0.1370), (0.0560, 0.1315), 0.0044), mouth=(0.0125, 0.0020, 0.0), extra="freckles"),
     "quiff": dict(
-        face=(1.02, 1.07, -0.005, 0.8), eye=(0.0352, 0.0180, 0.0104, 0.0084, 0.0026, 0.0044, (0.0092, 0.0112), 0.25),
+        face=(1.02, 1.10, -0.005, 1.2), eye=(0.0352, 0.0180, 0.0104, 0.0084, 0.0026, 0.0044, (0.0092, 0.0112), 0.25),
         iris=((0.03, 0.17, 0.42, 1), (0.28, 0.74, 1.0, 1)),
         brow=((0.0130, 0.1215), (0.0400, 0.1330), (0.0570, 0.1285), 0.0070), mouth=(0.0175, 0.0032, 0.0022), grin=0.0062,
         brows=(0.42, 0.25, 0.10, 1), extra="plaster"),
@@ -224,7 +223,7 @@ def _paint_face(st, skin, hair):
 
 # ------------------------------------------------------------------------------------------ face surface
 # chin to crown: z, half width, y of the widest point, front, back, roundness of the front half
-_SLICES = ((0.0000, 0.0010, 0.0540, 0.0550, 0.0530, 2.0), (0.0008, 0.0110, 0.0500, 0.0680, 0.0380, 2.0),
+_SLICES = ((0.0000, 0.00002, 0.0540, 0.05402, 0.05398, 2.0), (0.0008, 0.0110, 0.0500, 0.0680, 0.0380, 2.0),
            (0.0050, 0.0205, 0.0380, 0.0755, 0.0180, 2.0), (0.0130, 0.0310, 0.0200, 0.0785, -0.0060, 2.0),
            (0.0240, 0.0435, 0.0050, 0.0792, -0.0270, 2.0), (0.0370, 0.0555, -0.0040, 0.0805, -0.0450, 2.02),
            (0.0520, 0.0645, -0.0090, 0.0830, -0.0610, 2.06), (0.0690, 0.0712, -0.0110, 0.0855, -0.0760, 2.12),
@@ -439,7 +438,7 @@ class _Mane:
 
 _FULL = ((0, 34), (30, 32), (46, 24), (58, 6), (66, -16), (76, -24), (85, -12), (94, -9), (103, -14), (114, -27), (134, -38), (180, -42))
 _BAND = ((0, 23), (40, 21), (54, 8), (64, -14)) + _FULL[5:]
-_BOB = ((0, 34), (28, 32), (44, 22), (56, 0), (66, -34), (80, -46), (180, -54))
+_BOB = ((0, 28), (28, 26), (44, 18), (56, 0), (66, -34), (80, -46), (180, -54))
 
 
 def _hair_spiky(M, headband):
@@ -477,7 +476,7 @@ def _hair_swept(M, headband):
         M.clump((s * 66, 24), (s * 68, -34), 0.0110, h0=0.002, h1=0.005, bulge=0.002, tone=-0.2)
     # over the crown to the tail
     for k, lon in enumerate((-66, -46, -30, -14, 4, 22, 42, 62)):
-        M.clump((lon, 44 + 0.10 * abs(lon - 4)), (180 - lon * 0.10, 36), 0.0215, h0=0.000, h1=0.010, bulge=0.012 + 0.002 * (k % 2), m=11, root=0.62, sharp=4.0, flat=0.38,
+        M.clump((lon, 44 + 0.10 * abs(lon - 4)), (180 - lon * 0.10, 36), 0.0215, h0=0.000, h1=0.010, bulge=0.011 + 0.005 * (k % 2), m=13, root=0.62, sharp=4.0, flat=0.38,
                 arc=True, tone=0.14 if k % 2 else -0.08)
     # fringe from the parting on the left across the forehead
     for a, b, w, h, cu in (((-30, 40), (-25, 6), 0.0150, 0.007, 0), ((-25, 42), (8, 0), 0.0205, 0.009, 0), ((-21, 50), (30, -4), 0.0220, 0.012, 3),
@@ -495,7 +494,7 @@ def _hair_swept(M, headband):
 
 def _hair_quiff(M, headband):
     shaved = (0.30, 0.19, 0.12, 1.0)
-    M.lo = _mixc(shaved, M.mid, 0.25)                              # dark roots
+    M.lo = _mixc(shaved, M.mid, 0.12)                              # dark roots
     M.cap(((0, 25), (28, 24), (44, 19), (57, 5), (66, -10), (75, -14), (85, -11), (94, -8), (103, -12), (114, -24), (134, -34), (180, -38)),
           lambda lon, lat: _lerp(0.0028, 0.0080, _sst(26, 40, lat)), side=shaved)
     # swept up from the forehead and over to one side
@@ -508,8 +507,9 @@ def _hair_quiff(M, headband):
     for lon, up, w, h in ((-39, 24, 0.0120, 0.020), (-23, 28, 0.0130, 0.026), (-5, 22, 0.0120, 0.026), (14, 30, 0.0140, 0.032), (33, 24, 0.0125, 0.026)):
         M.clump((lon, 20), (lon * 1.1 + 9, 20 + up), w, h0=-0.001, h1=h, bulge=0.006, m=7, root=0.55, tone=M.rnd(0.0, 0.4), sharp=1.7)
     side = _Mane(M.put, M.H, shaved, 5)
+    side.lo = side.hi = side.shine = shaved
     for s in (1, -1):                                               # sideburns
-        side.clump((s * 71, 8), (s * 73, -34), 0.0125, h0=-0.0025, h1=-0.0020, bulge=0.0, m=6, root=0.95, sharp=3.0, flat=0.30)
+        side.clump((s * 74, 10), (s * 74, -31), 0.0200, h0=-0.0022, h1=-0.0016, bulge=0.0, m=8, root=1.0, sharp=6.0, flat=0.24)
     # longer hair over the shaved sides and back
     for lon, lat1, w in ((74, 26, 0.0240), (98, 22, 0.0260), (124, 20, 0.0270), (150, 18, 0.0270), (-74, 26, 0.0240), (-98, 22, 0.0260), (-124, 20, 0.0270), (-150, 18, 0.0270), (180, 16, 0.0280)):
         M.clump((lon * 0.92, 74), (lon + M.rnd(-4, 8), lat1), w, h0=0.004, h1=0.018, bulge=0.012, m=9, root=0.60, tone=M.rnd(-0.1, 0.3), sharp=2.0)
@@ -521,12 +521,11 @@ def _hair_curtain(M, headband):
         for lon, la in ((75, -52), (93, -54), (112, -56), (131, -58), (150, -60), (169, -62)):             # darker layer underneath
             M.clump((s * lon, 66), (s * lon, la), 0.0230, h0=0.003, h1=0.004, bulge=0.004, m=9, tone=-0.6, sharp=3.0, flat=0.3)
         # long curtains: the front ones leave the middle parting, the others fan out from the crown
-        for k, (a, b, w, cu) in enumerate((((166, 86), (160, -73), 0.0270, 0), ((140, 86), (141, -69), 0.0270, 0), ((112, 86), (123, -70), 0.0270, 0),
-                                           ((85, 85), (106, -64), 0.0265, 0), ((52, 83), (89, -66), 0.0265, 2), ((14, 77), (74, -60), 0.0265, 5),
-                                           ((6, 67), (59, -50), 0.0260, 8), ((3, 56), (43, -22), 0.0230, 8), ((3, 47), (29, 4), 0.0160, 5))):
-            M.clump((s * a[0], a[1]), (s * b[0], b[1]), w, h0=0.000, h1=0.0080 + 0.0010 * k, bulge=0.0150 + 0.0012 * k, m=15, curl=s * cu, root=0.42,
-                    tone=0.16 if k % 2 == 0 else -0.06, sharp=2.4, flat=0.38)
-    M.clump((180, 86), (180, -76), 0.0275, h0=0.000, h1=0.012, bulge=0.017, m=15, root=0.42, tone=0.05, sharp=2.4, flat=0.38)
+        for k, (a, b, w, cu) in enumerate((((160, 86), (157, -73), 0.0300, 0), ((124, 86), (132, -70), 0.0300, 0), ((88, 85), (107, -66), 0.0300, 0),
+                                           ((50, 83), (84, -66), 0.0300, 3), ((9, 72), (65, -56), 0.0310, 8), ((3, 51), (42, -20), 0.0260, 7))):
+            M.clump((s * a[0], a[1]), (s * b[0], b[1]), w, h0=0.000, h1=0.0080 + 0.0014 * k, bulge=0.0150 + 0.0016 * k, m=15, curl=s * cu, root=0.40,
+                    tone=0.16 if k % 2 == 0 else -0.06, sharp=2.4, flat=0.36)
+    M.clump((180, 86), (180, -76), 0.0290, h0=0.000, h1=0.012, bulge=0.017, m=15, root=0.42, tone=0.05, sharp=2.4, flat=0.38)
 
 
 _HAIR = {"spiky": (_hair_spiky, 11), "swept": (_hair_swept, 19), "quiff": (_hair_quiff, 23), "curtain": (_hair_curtain, 31)}
@@ -571,7 +570,12 @@ def build_head(body, P, headband, style, scale):
         for n in body._rigid(("ears", style), look, lambda r: _model_ears(body._put, r, st)):
             n.setShaderInput("u_shadow_on", 0.0)
     fn, seed = _HAIR[style]
-    body._rigid(("hair", style, hair, bool(headband)), look, lambda r: fn(_Mane(body._put, r, hair, seed), headband))
+
+    def wide(r):                                                    # hair follows the width of the cheeks
+        n = r.attachNewNode("wide")
+        n.setSx(st["face"][0])
+        return n
+    body._rigid(("hair", style, hair, bool(headband)), look, lambda r: fn(_Mane(body._put, wide(r), hair, seed), headband))
     if headband:
         stripe = P["shirt"] if _cdist(P["shirt"], headband) > 0.25 else P["accent"]
         body._rigid(("headband", headband, stripe), look, lambda r: _model_band(body._put, r, _col(headband), stripe))

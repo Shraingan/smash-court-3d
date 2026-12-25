@@ -1,4 +1,4 @@
-"""Smooth parametric surfaces for the characters: lofts, patches, tubes, sculpted head, plus the soft
+"""Smooth parametric surfaces for the characters: lofts, patches, tubes, plus the soft
 (skinned) meshes that bend across a joint without a seam."""
 import json
 import math
@@ -31,7 +31,7 @@ def _cdist(a, b):
 # material groups -> (gloss, spec) for the game's GLSL shader
 _MATS = {
     "skin": (16.0, 0.10), "jersey": (30.0, 0.22), "shorts": (26.0, 0.20), "sock": (8.0, 0.05),
-    "hair": (38.0, 0.26), "shoe": (64.0, 0.46), "sole": (22.0, 0.16), "eye": (120.0, 0.90),
+    "shoe": (64.0, 0.46), "sole": (22.0, 0.16),
     "terry": (6.0, 0.04), "band": (10.0, 0.08), "face": (12.0, 0.03), "mane": (26.0, 0.08),
 }
 # Materials with their own ambient light.  Overhead sun and lamps would burn out the top of pale skin and leave the
@@ -561,73 +561,6 @@ def _ell(rx, ry, rz, segs, rings, color, name, zmin=-1.0, zmax=1.0):
             cr.append(color(p) if callable(color) else color)
         P.append(pr); N.append(nr); C.append(cr)
     return _grid_np(P, N, C, True, name)
-
-
-class _Skull:
-    """Bare head seen from an interior centre: distance and normal tabulated over (longitude, latitude),
-    longitude pi/2 = face.  Hair, headband and ears are placed on it."""
-    C = Vec3(0.0, 0.004, 0.112)
-    NL, NT, T0 = 96, 40, -0.80
-
-    def __init__(self, prof):
-        z0, n = prof.z0, 240
-        dz = (prof.z1 - z0) / n
-        tab = [prof.c(z0 + dz * k) for k in range(n + 1)]
-        C = self.C
-
-        def outside(d, m):
-            f = (C.z + d.z * m - z0) / dz
-            if f < 0.0 or f > n:
-                return True
-            rx, ry, cx, cy, pw = tab[int(f)]
-            return (abs(d.x * m) / rx) ** pw + (abs(C.y + d.y * m - cy) / ry) ** pw > 1.0
-
-        self.dt = (math.pi / 2 - self.T0) / self.NT
-        self.r = []
-        for j in range(self.NT + 1):
-            row = []
-            for i in range(self.NL):
-                d = self.dir(TAU * i / self.NL, self.T0 + self.dt * j)
-                lo, hi = 0.03, 0.17
-                for _ in range(12):
-                    m = 0.5 * (lo + hi)
-                    if outside(d, m):
-                        hi = m
-                    else:
-                        lo = m
-                row.append(lo)
-            self.r.append(row)
-        for _ in range(2):                                     # smooth away the table steps
-            self.r = [[(row[i - 1] + 2.0 * row[i] + row[(i + 1) % self.NL]) * 0.25 for i in range(self.NL)] for row in self.r]
-            self.r = [self.r[0]] + [[(a + 2.0 * b + c) * 0.25 for a, b, c in zip(*self.r[j - 1:j + 2])]
-                                    for j in range(1, self.NT)] + [[sum(self.r[-1]) / self.NL] * self.NL]
-
-    @staticmethod
-    def dir(lon, lat):
-        cl = math.cos(lat)
-        return Vec3(cl * math.cos(lon), cl * math.sin(lon), math.sin(lat))
-
-    def dist(self, lon, lat):
-        u = (lon / TAU % 1.0) * self.NL
-        v = max(0.0, min(self.NT - 1e-6, (lat - self.T0) / self.dt))
-        i, j = int(u) % self.NL, int(v)
-        fu, fv = u - int(u), v - j
-        i2 = (i + 1) % self.NL
-        a, b = self.r[j], self.r[j + 1]
-        return (a[i] * (1 - fu) + a[i2] * fu) * (1 - fv) + (b[i] * (1 - fu) + b[i2] * fu) * fv
-
-    def pn(self, lon, lat, h=0.0):
-        """Point h above the skin, and the normal there."""
-        d, e = self.dir(lon, lat), 0.05
-        m = self.dist(lon, lat)
-        cl = max(0.05, math.cos(lat))
-        gx = (self.dist(lon + e, lat) - self.dist(lon - e, lat)) / (2 * e * cl * m)
-        gt = (self.dist(lon, min(math.pi / 2, lat + e)) - self.dist(lon, lat - e)) / (2 * e * m)
-        east = Vec3(-math.sin(lon), math.cos(lon), 0.0)
-        north = Vec3(-math.sin(lat) * math.cos(lon), -math.sin(lat) * math.sin(lon), math.cos(lat))
-        n = d - east * gx - north * gt
-        n.normalize()
-        return self.C + d * m + n * h, n
 
 
 def _normals(P, out, wrap):
