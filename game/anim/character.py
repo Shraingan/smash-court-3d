@@ -311,7 +311,7 @@ class Character(PlayerBody):
             air_legs = self._air_legs(air)
         plant = None
         if clip is not None and name in LUNGES and not self.holding and self.clip_t < clip.contact:
-            plant = ("R", max(0.02, clip.contact - self.clip_t))
+            plant = ("R", max(0.02, (clip.contact - self.clip_t) / max(0.1, self.clip_speed)))
         root = Vec3(self.root.getPos()); root.z = 0.0
         self.feet.update(dt, root, heading, self.vel, p["pelvis"][0] * 0.0 + hip, wants, ck, plant, air_legs)
         for key, sp in self.feet.landed:

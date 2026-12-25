@@ -46,11 +46,14 @@ WHITE, GOLD = (0.98, 0.98, 0.98, 1), (1.0, 0.82, 0.15, 1)
 CAST = {
     "P": (-1, "P", "player", RED, WHITE, dict(number="1", headband=WHITE),
           (1.0, 0.78, 0.15, 0.70), (1.0, 0.9, 0.7, 0.5)),
-    "T": (-1, "P", "mate", RED, WHITE, dict(number="2", hair=(0.10, 0.07, 0.05, 1), skin=(0.90, 0.72, 0.58, 1)),
+    "T": (-1, "P", "mate", RED, WHITE, dict(number="2", racket_variant="jade",
+                                            hair=(0.10, 0.07, 0.05, 1), skin=(0.90, 0.72, 0.58, 1)),
           (1.0, 0.55, 0.55, 0.40), (1.0, 0.9, 0.7, 0.4)),
-    "A": (1, "A", "cpu", BLUE, GOLD, dict(number="8", hair=(0.22, 0.14, 0.08, 1), skin=(0.86, 0.68, 0.52, 1)),
+    "A": (1, "A", "cpu", BLUE, GOLD, dict(number="8", racket_variant="crimson",
+                                          hair=(0.22, 0.14, 0.08, 1), skin=(0.86, 0.68, 0.52, 1)),
           (0.3, 0.6, 1.0, 0.45), (0.7, 0.85, 1.0, 0.5)),
-    "B": (1, "A", "cpu2", BLUE, GOLD, dict(number="5", hair=(0.05, 0.04, 0.04, 1), skin=(0.95, 0.80, 0.68, 1)),
+    "B": (1, "A", "cpu2", BLUE, GOLD, dict(number="5", racket_variant="ice",
+                                           hair=(0.05, 0.04, 0.04, 1), skin=(0.95, 0.80, 0.68, 1)),
           (0.45, 0.7, 1.0, 0.40), (0.7, 0.85, 1.0, 0.4)),
 }
 PLAYING = ("serve", "rally", "point")
@@ -189,7 +192,7 @@ class Game(ShowBase):
         return glow
 
     def _make_athlete(self, key, side, team, name, shirt, accent, look, ring, swoosh):
-        c = Character(self.render, name, shirt, accent, racket_variant="navy", **look)
+        c = Character(self.render, name, shirt, accent, **look)
         S.glossy(c.root, 20.0, 0.14)
         S.glossy(c.racket, 95.0, 0.72)
         num = c.root.find("**/num")
