@@ -1,5 +1,4 @@
 """Diving save (鱼跃救球): lunge, slide, scoop the shuttle back, get up."""
-import math
 import random
 
 from panda3d.core import Vec3
@@ -67,7 +66,7 @@ class Diving:
         a.stamina = max(0.0, a.stamina - C.COST["dive"])
         a.stats["dives"] += 1
         a.char.play(clip)
-        a.dive = dict(dir=d, t=0.0, clip=clip, saved=False, slid=False, d_prev=None,
+        a.dive = dict(dir=d, t=0.0, clip=clip, saved=False, slid=False, meet=None, due=False,
                       aim=g.controls.initial_aim() if a is g.player else [0, 0])
         a.vel = d * C.DIVE_BURST
         g.fx.floor_ring(a.pos, (0.35, 0.92, 0.85, 0.65), 1.1, 0.45)
@@ -89,36 +88,53 @@ class Diving:
         else:
             a.vel *= max(0.0, 1.0 - dt * 14.0)
         a.pos += a.vel * dt
-        if not d["saved"] and 0.04 <= t <= C.DIVE_ACTIVE and g.hitting.incoming(a):
-            self._scoop(a, d, t)
+        if not d["saved"] and g.hitting.incoming(a):
+            self._scoop(a, d, t, dt)
         if t >= C.DIVE_DUR:
             a.dive = None
             a.dive_cd = 0.32
 
-    def _scoop(self, a, d, t):
+    def _scoop(self, a, d, t, dt):
+        """Lead the racket to the shuttle; it is saved when the last frame showed the two together."""
         g = self.g
-        p = g.shuttle.pos
-        if not (p.y * a.side > 0.02 and 0.03 <= p.z <= 1.30):
+        hit = g.hitting
+        if d["due"]:
+            d["due"] = False
+            p = g.shuttle.pos + g.shuttle.vel * g.shuttle.acc
+            if p.y * a.side > 0.02 and (p - a.char.sweet.getPos(g.render)).length() <= C.DIVE_GAP:
+                self._save(a, d, p)
+                return
+        if d["meet"] is None or d["meet"] - g.sim_time > C.WHIP_TIME:
+            d["meet"] = self._meeting(a, d["clip"], max(0.0, 0.05 - t), C.DIVE_ACTIVE - t)
+        if d["meet"] is None:
             return
-        near = min((p - a.char.sweet.getPos(g.render)).length(),
-                   (p - g.hitting.contact_point(a, d["clip"])).length())
-        hd = math.hypot(p.x - a.pos.x, p.y - a.pos.y)
-        if (near <= 0.62 and hd <= 1.62) or (hd <= 0.90 and p.z <= 1.15):
-            prev, d["d_prev"] = d["d_prev"], near
-            if (prev is not None and near > prev + 0.002) or near < 0.36 or p.z < 0.40 or t >= C.DIVE_ACTIVE - 0.05:
-                self._save(a, d)
-        else:
-            d["d_prev"] = None
+        eta = d["meet"] - g.sim_time
+        if eta < 0.5 * dt:
+            d["due"], d["meet"], eta = True, None, 0.0      # the next frame looks for another moment if this one fails
+        q = hit.shuttle_at(g.sim_time + eta)
+        a.char.reach_for(q - hit.contact_point(a, d["clip"], eta), eta)
 
-    def _save(self, a, d):
+    def _meeting(self, a, clip, t0, t1):
+        """Time at which the diving racket best meets the shuttle, None = not within reach."""
+        g = self.g
+        best, least = None, C.DIVE_REACH
+        for (t, p, v) in g.predict_path:
+            dt = t - g.sim_time
+            if dt < t0 - 1e-6:
+                continue
+            if dt > t1:
+                break
+            if p.y * a.side > 0.05 and 0.05 <= p.z <= 1.30:
+                m = (p - g.hitting.contact_point(a, clip, dt)).length()
+                if m < least:
+                    best, least = t, m
+        return best
+
+    def _save(self, a, d, p):
         g = self.g
         sh = g.shuttle
         human = a is g.player
         in_shot, in_speed = g.last_shot, sh.vel.length()
-        p = Vec3(sh.pos)
-        sw = a.char.sweet.getPos(g.render)
-        if (sw - p).length() < 1.35:
-            p += (sw - p) * 0.45
         p.z = max(0.14, p.z)
         if p.y * a.side <= 0.05:
             p.y = a.side * 0.06

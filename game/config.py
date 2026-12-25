@@ -40,7 +40,7 @@ STRETCH = 0.10               # m: a shuttle this far out of reach (see REACH_BAL
 HIT_GAP = 0.30               # m: the shuttle is hit when racket head and shuttle really are this close
 MIN_SWING = 0.085            # s: even the shortest reflex swing takes this long
 SWING_RATE = 1.35            # fastest playing speed of a swing; what is left is cut from the backswing
-LATE_REACH = 0.05            # s: racket and shuttle may still find each other this long after the ideal moment
+LATE_FRAMES = 3              # racket and shuttle may still find each other this many frames after the ideal moment
 SWING_WAIT = 0.8             # computer: a swing with no shuttle on its way expires after this long
 SWING_LOOKAHEAD = 1.35       # how far ahead the meeting point of racket and shuttle is searched
 
@@ -77,6 +77,8 @@ AI_LUNGE = 2.2               # same final adjusting step for the computer player
 DIVE_BURST = 7.4             # initial horizontal lunge speed (m/s)
 DIVE_DUR = 0.94
 DIVE_ACTIVE = 0.42
+DIVE_REACH = 0.95            # m: the racket can be led this far from the stretched dive pose
+DIVE_GAP = 0.30              # m: the shuttle is saved when racket head and shuttle really are this close
 
 # ---------------------------------------------------------------- match formats: points, games to win
 FORMATS = {"11分 · 一局": (11, 1), "21分 · 一局": (21, 1), "21分 · 三局两胜": (21, 2)}

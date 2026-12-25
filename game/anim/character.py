@@ -112,6 +112,7 @@ class Character(PlayerBody):
         self._reach = Vec3(0, 0, 0)    # smoothed offset of the shuttle from the clip's contact point (world)
         self._reach_tgt = None
         self._reach_eta = None         # dive only: seconds until the shuttle is played
+        self._reaching = False         # reach_for() was called for this frame
         self._fix = None               # (hips, knees, pelvis, turn of the arm, stretch of the arm)
         self._fix_w = 0.0              # how much of it is applied
         self._old_fix = None           # [correction, weight] of the motion before, fading out
@@ -146,7 +147,7 @@ class Character(PlayerBody):
         o = Vec3(offset)
         if o.length() > STRETCH:
             o *= STRETCH / o.length()
-        self._reach_tgt, self._reach_eta = o, eta
+        self._reach_tgt, self._reach_eta, self._reaching = o, eta, True
 
     def skip_to(self, t, blend_in=0.05):
         """Jump forward inside the current clip (a short, late swing); the gap is blended inertially."""
@@ -474,15 +475,14 @@ class Character(PlayerBody):
                 self._old_fix = None
             else:
                 self._correct(p, *self._old_fix)
+        coming, self._reaching = self._reaching, False
         if c is None or self._reach_tgt is None or c.contact > 9.0:
             return
         t = self.clip_t - c.contact
         if c.no_loco:                                 # dive: played whenever the shuttle comes
-            coming = self._reach_eta is not None
             eta = self._reach_eta if coming else 0.0
             w = 1.0 - _ss(0.0, 0.16, eta) if coming else self._fix_w * math.exp(-dt * 9.0)
         else:
-            coming = t < 1e-4
             eta = max(0.0, -t) / max(0.1, self.clip_speed)
             w = _ss(-0.12, 0.0, t) if coming else 1.0 - _ss(0.02, 0.18, t)
         if coming:
@@ -495,6 +495,7 @@ class Character(PlayerBody):
                                                  r.x * math.sin(a) + r.y * math.cos(a), r.z)
                 if c.no_loco:
                     want.z -= self._clip_jump()
+                if c.no_loco or t > 1e-4:
                     hit = p
                 else:
                     for ch in ("hR", "hp", "rD", "rU"):

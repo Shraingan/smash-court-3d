@@ -8,6 +8,7 @@ A swing is a dict on athlete.pending:
     t         time (g.sim_time) at which racket and shuttle meet, see _meeting()
     eta       seconds until then (None = the shuttle is not coming)
     fixed     the whip has begun: clip and meeting time stay as they are
+    tries     frames in which the racket did not get to the shuttle; missed = it never will
     due       this is the frame of contact: the shuttle is drawn on the strings, the next step() plays it
     air       practice swing: there was no shuttle to hit
 
@@ -282,7 +283,7 @@ class Hitting:
     @staticmethod
     def _new_swing(kind, clip, charging, aim, air=False):
         return dict(kind=kind, clip=clip, charging=charging, charge=0.0, t_charge=0.0, late=False, t=0.0, eta=None,
-                    fixed=False, due=False, aim=aim, total=0.0, air=air)
+                    fixed=False, due=False, tries=0, missed=False, aim=aim, total=0.0, air=air)
 
     def _too_tired(self):
         self.g.ui.flash_stamina()
@@ -471,6 +472,8 @@ class Hitting:
         g = self.g
         c = a.char
         left = c.clip.contact - c.clip_t
+        if pend["missed"]:
+            return False
         if pend["fixed"]:
             pend["eta"] = eta = pend["t"] - g.sim_time
             pend["due"] = eta < 0.5 * dt
@@ -533,7 +536,7 @@ class Hitting:
             return False
         time = eta + dt                         # the clip still advances in this frame
         if pend["due"]:
-            c.clip_speed = max(0.0, left / dt)
+            c.clip_speed = left / dt if left > 0.0 else 0.35
         elif left > C.WHIP_TIME and not pend["fixed"]:
             if human and eta > C.SWING_WINDOW + 0.12:       # K let go early, or the shuttle got away: run on, swing in time
                 a.intent = dict(kind=pend["kind"], aim=pend["aim"], t=0.0, held=0.0, charge=pend["charge"], air=False,
@@ -579,9 +582,11 @@ class Hitting:
         if gap <= C.HIT_GAP and p.z > 0.03 and p.y * a.side > 0.03:
             pend["at"] = p
             self._strike(a)
-        elif a.char.clip is not None and a.char.clip_t < a.char.clip.contact + C.LATE_REACH:
-            pend["t"] = g.sim_time
+        else:
             pend["late"] = True
+            pend["tries"] += 1
+            pend["missed"] = pend["tries"] > C.LATE_FRAMES or gap > C.HIT_GAP + 0.6
+            pend["t"] = g.sim_time              # that is: once more in the next frame
 
     def _strike(self, a):
         g = self.g
