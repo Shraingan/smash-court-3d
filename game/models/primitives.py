@@ -227,3 +227,98 @@ def cylinder(r, h, segs=16, color=(1, 1, 1, 1), name="cyl"):
     """Vertical cylinder from z=0 to z=h, capped."""
     return loft([(0, r * 0.999, r * 0.999), (0.0001, r, r), (h - 0.0001, r, r), (h, r * 0.999, r * 0.999)],
                 segs, color, name)
+
+
+class MeshBuilder:
+    """Collects many vertex-coloured surfaces into ONE Geom (one draw call per material)."""
+
+    def __init__(self, name):
+        self.name = name
+        self.v = []          # (position, normal, rgba, uv)
+        self.t = []          # vertex index triples
+
+    def grid(self, rows, cols, centres=None, wrap_u=True, wrap_v=False, uv=None):
+        """Smooth surface through rows[i][j].  cols[i][j]: rgba.  centres[i]: point the surface looks
+        away from (None keeps its natural side).  Repeating a row or column gives a sharp colour edge."""
+        nr, nc, base = len(rows), len(rows[0]), len(self.v)
+        eps = 1e-14
+
+        def around(i, j, di, dj):
+            """Tangent through (i, j) along one grid direction, stepping over repeated points."""
+            ends = []
+            for sgn in (1, -1):
+                p, a, b = rows[i][j], i, j
+                for _ in range(3):
+                    a2, b2 = a + sgn * di, b + sgn * dj
+                    if not wrap_v and not 0 <= a2 < nr or not wrap_u and not 0 <= b2 < nc:
+                        break
+                    a, b = a2 % nr, b2 % nc
+                    if (rows[a][b] - rows[i][j]).lengthSquared() > eps:
+                        p = rows[a][b]
+                        break
+                ends.append(p)
+            return ends[0] - ends[1]
+
+        nrm = [[around(i, j, 0, 1).cross(around(i, j, 1, 0)) for j in range(nc)] for i in range(nr)]
+        votes = 0
+        for i, row in enumerate(nrm):
+            for j, n in enumerate(row):
+                n.normalize()
+                if centres is not None:
+                    votes += 1 if n.dot(rows[i][j] - centres[i]) >= 0 else -1
+        for i in range(nr):
+            for j in range(nc):
+                n = nrm[i][j]
+                if n.lengthSquared() < 0.5:                 # closed pole: mean of the ring next to it
+                    n = sum(nrm[i + 1 if i == 0 else i - 1], Vec3(0, 0, 0))
+                    n.normalize()
+                self.v.append((rows[i][j], n if votes >= 0 else -n, cols[i][j], uv[i][j] if uv else (0.5, 0.5)))
+        for i in range(nr if wrap_v else nr - 1):
+            for j in range(nc if wrap_u else nc - 1):
+                i2, j2 = (i + 1) % nr, (j + 1) % nc
+                a, b, c, d = (base + i * nc + j, base + i * nc + j2, base + i2 * nc + j2, base + i2 * nc + j)
+                self.tri(a, b, c)
+                self.tri(a, c, d)
+
+    def tri(self, a, b, c):
+        """Add a triangle wound to match its vertex normals; degenerate ones are dropped."""
+        pa, pb, pc = self.v[a][0], self.v[b][0], self.v[c][0]
+        n = (pb - pa).cross(pc - pa)
+        if n.lengthSquared() < 1e-20:
+            return
+        same = n.dot(self.v[a][1] + self.v[b][1] + self.v[c][1]) >= 0
+        self.t.append((a, b, c) if same else (a, c, b))
+
+    def lathe(self, profile, shape):
+        """Body along z.  profile: (z, radius, rgba); a colour change makes a sharp edge.
+        shape: outline of the cross-section as unit (x, y) pairs."""
+        rows, cols, last = [], [], None
+        for z, r, c in profile:
+            ring = [Vec3(x * r, y * r, z) for x, y in shape]
+            if last is not None and c != last:
+                rows.append(ring)
+                cols.append([last] * len(shape))
+            rows.append(ring)
+            cols.append([c] * len(shape))
+            last = c
+        self.grid(rows, cols, [Vec3(0, 0, r[0].z) for r in rows])
+
+    def fan(self, centre, ring, normal, colour, uv=None):
+        """Flat polygon around a centre point; uv(point) -> texture coordinate."""
+        uv = uv or (lambda p: (0.5, 0.5))
+        base = len(self.v)
+        for p in [centre] + list(ring):
+            self.v.append((p, normal, colour, uv(p)))
+        for i in range(len(ring)):
+            self.tri(base, base + 1 + i, base + 1 + (i + 1) % len(ring))
+
+    def build(self):
+        vdata = _new_vdata(self.name, len(self.v))
+        vw = GeomVertexWriter(vdata, "vertex"); nw = GeomVertexWriter(vdata, "normal")
+        cw = GeomVertexWriter(vdata, "color"); tw = GeomVertexWriter(vdata, "texcoord")
+        for p, n, c, uv in self.v:
+            vw.addData3(p); nw.addData3(n); cw.addData4(*c); tw.addData2(*uv)
+        tris = GeomTriangles(Geom.UHStatic)
+        for t in self.t:
+            tris.addVertices(*t)
+        return _finish(self.name, vdata, tris)
