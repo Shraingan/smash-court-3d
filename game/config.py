@@ -79,6 +79,7 @@ DIVE_BURST = 7.4             # initial horizontal lunge speed (m/s)
 DIVE_SOFT = 0.25             # share of it that is left when the shuttle is almost within reach
 DIVE_DUR = 0.94
 DIVE_ACTIVE = 0.42
+DIVE_MIN = 0.10              # s: the racket needs this long to get from the stance to the shuttle
 DIVE_REACH = 0.95            # m: the racket can be led this far from the stretched dive pose
 DIVE_GAP = 0.30              # m: the shuttle is saved when racket head and shuttle really are this close
 

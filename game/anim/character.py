@@ -27,6 +27,8 @@ _VEL_LIM = [7.0] * 27 + [320.0] * 12 + [2.0, 2.0, 320.0, 320.0]
 MAX_TURN = 1.35        # rad: ... and how far the arm may swing away from the stroke
 ARM = 0.985 * (UPPER + FORE)
 SWIVEL = 24.0          # rad/s: fastest elbow swing around the shoulder-hand axis
+RACKET_TURN = 38.0     # rad/s: fastest turn of the racket in the hand, except in the whip itself
+DIVE_LEAD = 0.09       # s: a dive needs this long to lead the racket all the way to the shuttle
 HIP_SHIFT = 0.42       # m: how far the hips may move sideways / forward to help the racket reach the shuttle
 LEAN = 24.0            # deg: ... and how far the trunk may lean for it
 STRETCH = 1.9          # m: largest correction of the racket head
@@ -107,6 +109,7 @@ class Character(PlayerBody):
         self._head = [0.0, 0.0]
         self._back_side = 1.0
         self._swing_dir = {}           # joint -> current elbow / knee direction, swivels at a limited rate
+        self._racket_q = None          # racket orientation in the chest of the last frame, see _turn_racket
         self._pose_dt = 0.0
         # contact layer (see _meet): corrections of the racket head, metres
         self._reach = Vec3(0, 0, 0)    # smoothed offset of the shuttle from the clip's contact point (world)
@@ -120,6 +123,7 @@ class Character(PlayerBody):
         # jump layer
         self._air = None               # (height, vertical speed, take-off speed) while airborne
         self._crouch = 0.0
+        self._air_load = 1.0           # airborne: 1 = racket loaded, no stroke yet; 0 = a stroke is played
         self._crouch_tgt = 0.0
         self.pose = dict(READY)
         self._feet_wants(self.pose)
@@ -410,7 +414,7 @@ class Character(PlayerBody):
                 p["fL"] = Vec3(p["fL"]) - Vec3(0.05, 0, 0)
 
         if air is not None:
-            self._air_body(p, air)
+            self._air_body(p, air, dt)
         elif self._crouch > 0.01 and clip is None:
             c = self._crouch
             p["hL"] = Vec3(p["hL"]) + Vec3(-0.02, -0.10, -0.12) * c
@@ -443,18 +447,21 @@ class Character(PlayerBody):
         return {"R": (Vec3(rx, ry * (0.45 + 0.55 * tuck), 0), h + rz * tuck * near, (-34.0 + 22.0 * s) * near),
                 "L": (Vec3(lx, ly * (0.45 + 0.55 * tuck), 0), h + lz * tuck * near, (-22.0 - 10.0 * s) * near)}
 
-    def _air_body(self, p, air):
+    def _air_body(self, p, air, dt):
         """Hang and arch while waiting for the shuttle, fold forward with the stroke."""
         h, vz, v0 = air
         s = self._scissor()
         k = _ss(0.02, 0.2, h)
         p["drop"] = p["drop"] * (1.0 - 0.8 * k)
-        if self.clip is None:                          # jumped without a stroke yet: racket loaded, side-on
-            p["pelvis"] += Vec3(-30.0 * k, 7.0 * k, 0)
-            p["chest"] += Vec3(-12.0 * k, 6.0 * k, -4.0 * k)
-        else:
-            p["spine"] += Vec3(0, (6.0 - 11.0 * s) * k, 0)
-            p["chest"] += Vec3(0, (5.0 - 10.0 * s) * k, 0)
+        # jumped without a stroke yet: racket loaded, side-on.  Fades, as strokes begin and end in mid-air too
+        goal = 1.0 if self.clip is None else 0.0
+        self._air_load = goal if h < 0.03 else self._air_load + (goal - self._air_load) * min(1.0, dt * 14.0)
+        w = self._air_load * k
+        p["pelvis"] += Vec3(-30.0 * w, 7.0 * w, 0)
+        p["chest"] += Vec3(-12.0 * w, 6.0 * w, -4.0 * w)
+        w = k - w
+        p["spine"] += Vec3(0, (6.0 - 11.0 * s) * w, 0)
+        p["chest"] += Vec3(0, (5.0 - 10.0 * s) * w, 0)
 
     def _meet(self, p, base, dt, heading):
         """Lead the racket head through the shuttle.
@@ -481,7 +488,8 @@ class Character(PlayerBody):
         t = self.clip_t - c.contact
         if c.no_loco:                                 # dive: played whenever the shuttle comes
             eta = self._reach_eta if coming else 0.0
-            w = 1.0 - _ss(0.0, 0.16, eta) if coming else self._fix_w * math.exp(-dt * 9.0)
+            w = (min(1.0 - _ss(0.0, 0.16, eta), self._fix_w + dt / DIVE_LEAD) if coming
+                 else self._fix_w * math.exp(-dt * 9.0))
         else:
             eta = max(0.0, -t) / max(0.1, self.clip_speed)
             # no longer led (played, or given up during the whip): only fade out from what is applied now
@@ -706,7 +714,27 @@ class Character(PlayerBody):
         y = _norm(y)
         x = _norm(y.cross(z))
         y = z.cross(x)
-        self.wr["R"].setQuat(self.chest, basis_quat(x, y, z))
+        q = basis_quat(x, y, z)
+        self.wr["R"].setQuat(self.chest, self._turn_racket(q) if swivel else q)
+
+    def _turn_racket(self, want):
+        """Blending two opposite racket directions passes through zero, where the racket would flip over in one
+        frame: outside the whip it turns at a limited rate."""
+        old, c = self._racket_q, self.clip
+        whip = c is not None and -0.06 < self.clip_t - c.contact < 0.10
+        if old is not None and self._pose_dt > 0.0 and not whip:
+            dot = old.dot(want)
+            if dot < 0.0:
+                want, dot = want * -1.0, -dot
+            ang = 2.0 * math.acos(min(1.0, dot))
+            lim = RACKET_TURN * self._pose_dt
+            if ang > lim:
+                k = lim / ang
+                s = math.sin(0.5 * ang)
+                want = old * (math.sin(0.5 * ang * (1.0 - k)) / s) + want * (math.sin(0.5 * ang * k) / s)
+                want.normalize()
+        self._racket_q = Quat(want)
+        return want
 
     def _legs(self, p):
         root = self.root

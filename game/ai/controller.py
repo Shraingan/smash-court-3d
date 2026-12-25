@@ -191,6 +191,9 @@ class AIController:
                 return self._goto(pos, self._cover_point(w, brain, pos), dt, slow=False)
         if self.react_timer > 0:
             self.react_timer -= dt
+            if (brain is not None and w.predict_path and w.sim_time - brain.t_shot > 0.06
+                    and self.react_timer > w.predict_path[-1][0] - w.sim_time - 0.10 and self._last_ditch(w, pos)):
+                return Vec3(0, 0, 0)     # a killed shuttle is down before he has read it: a reflex dive is all there is
             if self.in_smash and self.in_power >= 0.40:
                 # realistic human freeze / split-step while visually reading heavy smash direction
                 return Vec3(0, 0, 0)

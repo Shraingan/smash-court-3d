@@ -558,7 +558,7 @@ class Hitting:
             c.clip_speed = left / time
         if c.clip_speed > C.SWING_RATE and left > 0.0:
             # too late for a full backswing: start further into the clip, blended from wherever the racket is
-            c.skip_to(c.clip.contact - C.SWING_RATE * time, max(0.05, min(0.10, eta)))
+            c.skip_to(c.clip.contact - C.SWING_RATE * time, max(0.05, min(0.15, eta)))
             c.clip_speed = C.SWING_RATE
         return False
 
