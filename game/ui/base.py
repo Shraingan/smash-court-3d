@@ -1,10 +1,11 @@
 """UI part: layers, animation driver and shared drawing helpers."""
 from collections import deque
-from panda3d.core import TextNode, TransparencyAttrib, CardMaker
+from panda3d.core import CardMaker, Point3, TextNode, TransparencyAttrib
 from direct.gui.OnscreenText import OnscreenText
 from .textures import FS, SOFT_F, _textures
-from .theme import CONTROL_ROWS, INK, SK, VC, WHITE, _clamp, _on, ease_out_cubic
-from .widgets import Slice9, _Anim, _Button, _Layer, _skew, _vgrad
+from .theme import (
+    CONTROL_ROWS, GOLD, INK, PX, SK, TEAM, TEAM_D, VC, WHITE, _clamp, _on, ease_out_cubic)
+from .widgets import Box, Poly, Slice9, _Anim, _Button, _Layer, _skew, _vgrad
 
 
 # --------------------------------------------------------------------------------------------
@@ -27,6 +28,8 @@ class UIBase:
         self._meas = TextNode('ui-measure')
         self._meas.setFont(font)
         self.L = {n: _Layer(self.root, n) for n in ('menu', 'hud', 'fx', 'pause', 'end')}
+        self.L['hud'].fit = 1.6
+        self.L['end'].fit = self.L['pause'].fit = 1.1
         self.L['fx'].show()
         self.L['fx'].alpha = 1.0
         self.L['fx'].np.setAlphaScale(1)
@@ -35,8 +38,8 @@ class UIBase:
         self._last_place = None
         self.hud = None
         self.menu = None
-        self._banner = None
-        self._banner_anim = None
+        self.bug = None
+        self._lows = []
         self._tags = {}
         self.log = deque(maxlen=4000)     # (event, args) -- read by tests/sim.py
         self._place()
@@ -88,9 +91,62 @@ class UIBase:
         s.set(x0, y0, x1, y1, c, col)
         return s
 
-    def _shadow(self, parent, x0, y0, x1, y1, a=0.28, off=(0.010, -0.016), sp=0.04):
-        return self._rect(parent, x0 - sp * 0.5 + off[0], y0 - sp * 0.5 + off[1], x1 + sp * 0.5 + off[0],
-                          y1 + sp * 0.5 + off[1], (0.0, 0.01, 0.03, a), c=sp, kind='soft')
+    # ---- broadcast package: panels are laid out in 1080p design pixels inside a _px node
+    @staticmethod
+    def _px(parent, name, x=0.0, z=0.0, k=1.0):
+        n = parent.attachNewNode(name)
+        n.setPos(x, 0, z)
+        n.setScale(PX * k)
+        n.setTransparency(TransparencyAttrib.MAlpha)
+        return n
+
+    def _label(self, parent, text, x, y, scale, fg=WHITE, align='left'):
+        """Text that never changes, as plain geometry that _bake can merge (y = visual centre)."""
+        self._meas.setText(text)
+        self._meas.setTextColor(*fg)
+        self._meas.setAlign({'left': TextNode.ALeft, 'center': TextNode.ACenter, 'right': TextNode.ARight}[align])
+        n = parent.attachNewNode(self._meas.generate(), 1)     # sort 1: _bake keeps text above the boxes
+        self._meas.clearText()
+        n.setPos(x, 0, y - scale * VC)
+        n.setScale(scale)
+        return n
+
+    @staticmethod
+    def _bake(node):
+        """Merge a finished static group (boxes below, labels above) into as few Geoms as possible.
+        Never call it on a node that is being animated: its current alpha and offset would be baked in."""
+        node.flattenStrong()
+        return node
+
+    @staticmethod
+    def _clip(node, x0, y0, x1, y1):
+        node.setScissor(Point3(x0, 0, y0), Point3(max(x1, x0 + 0.01), 0, max(y1, y0 + 0.01)))
+
+    def _mark(self, parent, x, y, h, col=GOLD):
+        """Event mark: three rising vanes of a feather, left edge at x, centred on y. Returns its width."""
+        w = h * 0.20
+        for i in range(3):
+            x0, top = x + i * w * 1.55, h * (0.18 + 0.16 * i)
+            lean = (top + h * 0.5) * 0.28
+            Poly(parent, 4).set([(x0, y - h * 0.5), (x0 + w, y - h * 0.5), (x0 + w + lean, y + top),
+                                 (x0 + lean, y + top)], col)
+        return w * 4.1 + h * 0.28
+
+    def _emblem(self, parent, side, x0, y0, s):
+        """Square team badge: P = red with two rising chevrons, A = blue with a split diamond."""
+        Box(parent, x0, y0, x0 + s, y0 + s, _vgrad(TEAM[side], TEAM_D[side]))
+        cx, cy = x0 + s * 0.5, y0 + s * 0.5
+        if side == 'P':
+            for dy, a in ((-0.17, 0.62), (0.05, 1.0)):
+                for d in (-1, 1):
+                    x, y, t = d * s * 0.24, cy + dy * s, s * 0.13
+                    Poly(parent, 4).set([(cx, y + s * 0.18), (cx + x, y), (cx + x, y - t), (cx, y + s * 0.18 - t)],
+                                        (1, 1, 1, a))
+        else:
+            g, r = s * 0.03, s * 0.27
+            for d, a in ((-1, 0.62), (1, 1.0)):
+                Poly(parent, 3).set([(cx + d * g, cy - r), (cx + d * (g + r * 0.8), cy), (cx + d * g, cy + r)],
+                                    (1, 1, 1, a))
 
     def _anim(self, dur, fn, delay=0.0, ease=ease_out_cubic, done=None, owner=None, node=None):
         a = _Anim(dur, fn, delay, ease, done, owner, node)
@@ -190,10 +246,14 @@ class UIBase:
         dt = _clamp(dt, 0.0, 0.1)
         self._time += dt
         self._place()
+        paused = self.L['pause'].visible          # match graphics freeze with the match
         stepping, self._anims = self._anims, []
         alive = []
         for a in stepping:
             if a.dead:
+                continue
+            if paused and a.owner != 'pause':
+                alive.append(a)
                 continue
             try:
                 if a.step(dt):
@@ -203,7 +263,7 @@ class UIBase:
         self._anims = [a for a in alive if not a.dead] + self._anims
         for layer in self.L.values():
             layer.update(dt)
-        if self.hud is not None and self.L['hud'].alpha > 0:
+        if self.hud is not None and self.L['hud'].alpha > 0 and not paused:
             self._update_hud(dt)
         if self.menu is not None:
             self._update_menu(dt)
@@ -216,6 +276,7 @@ class UIBase:
         self.root.removeNode()
         self.hud = None
         self.menu = None
-        self._banner = None
+        self.bug = None
+        self._lows = []
         self._tags = {}
         self.L = {}

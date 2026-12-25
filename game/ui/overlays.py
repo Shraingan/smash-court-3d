@@ -1,152 +1,186 @@
-"""UI part: pause and match-end screens."""
+"""UI part: pause panel and the match result board."""
+import re
 from panda3d.core import TransparencyAttrib
-from .textures import FS, _textures
+from .textures import SOFT_F, _textures
 from .theme import (
-    BLUE, BLUE_D, EVENT_NAME, INK, INK2, INK3, LINE, RED, RED_D, SK, WHITE, _alpha, _bright, _lerp,
-    _lerpc, ease_out_back)
-from .widgets import Card, Slice9, _skew, _vgrad
+    EVENT_NAME, EVENT_ROUND, GOLD, HAIR, MIST, NAVY, NAVY_D, NAVY_L, NAVY_T, PX, TEAM, TEAM_D, WHITE,
+    _alpha)
+from .widgets import Box, Slice9, _hgrad, _vgrad
+
+PAIR = re.compile(r'^\s*(\d+)(/\d+)?\s*[/:]\s*(\d+)(/\d+)?\s*$')     # "3 / 5", "21 : 17", "1/2  /  0/3"
+HEAD = 42
 
 
 class OverlayPart:
     # ================================================================== modal screens
-    def _modal_dim(self, layer, alpha=0.6, accent=None, accent2=None):
-        T = _textures()
-        d = Slice9(layer.bg, T['sharp'], FS)
-        d.set(-4, -2, 4, 2, 0, (0.02, 0.03, 0.06, alpha))
-        if accent is not None:
-            band = layer.a['c'].attachNewNode('band')
-            band.setR(-14)
-            self._rect(band, -4.0, -0.26, 4.0, 0.16, _alpha(accent, 0.88), c=0.0)
-            self._rect(band, -4.0, 0.19, 4.0, 0.212, _alpha(WHITE, 0.85), c=0.0)
-            self._rect(band, -4.0, -0.315, 4.0, -0.29, _alpha(accent2 or INK, 0.95), c=0.0)
-            return d, band
-        return d, None
+    def _modal(self, name, w, h, head_r, tint):
+        """Dimmed background plus a centred panel of w x h pixels with the event header.
+        Returns (box in screen units, px node with its origin at the panel's top centre)."""
+        L = self.L[name]
+        self._kill_anims(name)
+        L.clear()
+        Box(L.bg, -4, -4, 4, 4, (0.012, 0.016, 0.050, 0.66))
+        box = L.a['c'].attachNewNode('box')
+        pane = self._px(box, 'pane', 0, h * 0.5 * PX)
+        sh = Slice9(pane, _textures()['soft'], SOFT_F)
+        sh.set(-w / 2 - 50, -h - 60, w / 2 + 50, 40, 70, (0.0, 0.0, 0.02, 0.55))
+        body = pane.attachNewNode('body')
+        base = body.attachNewNode('base')
+        Box(base, -w / 2, -h, w / 2, -HEAD, _vgrad(NAVY_T, NAVY))
+        Box(base, -w / 2, -HEAD - 100, w / 2, -HEAD, _hgrad(_alpha(tint, 0.85), _alpha(tint, 0.0)))
+        Box(base, -w / 2, -HEAD, w / 2, 0, NAVY_D)
+        Box(base, -w / 2, -HEAD, w / 2, -HEAD + 2, GOLD)
+        mx = self._mark(base, -w / 2 + 24, -HEAD * 0.5, 20)
+        self._label(base, EVENT_NAME, -w / 2 + 24 + mx + 9, -HEAD * 0.5, 18)
+        self._label(base, head_r, w / 2 - 24, -HEAD * 0.5, 16, MIST, 'right')
+        self._bake(base)
+        self._anim(0.45, lambda t: (self._clip(body, -w / 2, -h * t, w / 2, 0), sh.np.setAlphaScale(t)), owner=name,
+                   done=body.clearScissor)
+        return box, body
+
+    def _modal_part(self, name, body, delay, dx=-26):
+        """Fading, sliding content group; returns the static node to fill (and _bake) inside it."""
+        n = body.attachNewNode('part')
+        n.setTransparency(TransparencyAttrib.MAlpha)
+        self._anim(0.40, lambda t: (n.setX(dx * (1 - t)), n.setAlphaScale(t)), delay=delay, owner=name)
+        return n.attachNewNode('static')
+
+    def _modal_buttons(self, name, box, items, delay):
+        """items: (x, y, w, h, text, command, primary) in screen units."""
+        n = box.attachNewNode('buttons')
+        n.setTransparency(TransparencyAttrib.MAlpha)
+        for x, y, w, h, text, cmd, primary in items:
+            self._button(name, n, x, y, w, h, text, cmd, style='primary' if primary else 'normal', align='center',
+                         text_scale=0.040, flat=True)
+        self._anim(0.35, n.setAlphaScale, delay=delay, owner=name)
 
     def show_pause(self, on_resume, on_restart, on_menu):
-        L = self.L['pause']
-        self._kill_anims('pause')
-        L.clear()
-        _d, band = self._modal_dim(L, 0.55, accent=RED, accent2=BLUE)
-        c = L.a['c']
-        box = c.attachNewNode('box')
-        box.setTransparency(TransparencyAttrib.MAlpha)
-        w = 0.90
-        y0, y1 = -0.40, 0.40
-        Card(box, -w / 2, y0, w / 2, y1, col=_vgrad(WHITE, (0.94, 0.945, 0.955, 1)), shadow=0.45, c=0.010,
-             sh_off=(0.016, -0.024), sh_spread=0.07)
-        hsk = _skew(box, SK, 0, 0.36)
-        self._rect(hsk, -w / 2 - 0.06 + 0.018, -0.085 - 0.018, 0.12 + 0.018, 0.085 - 0.018, (0.0, 0.01, 0.03, 0.30),
-                   c=0.0)
-        self._rect(hsk, -w / 2 - 0.06, -0.085, 0.12, 0.085, _vgrad(_bright(RED, 1.05), _lerpc(RED, RED_D, 0.4)), c=0.004)
-        self._rect(hsk, 0.14, -0.085, 0.175, 0.085, INK, c=0.0)
-        self._text(box, '暂停', -w / 2 + 0.02, 0.36, 0.105, fg=WHITE, center=True, italic=SK * 0.8)
-        self._text(box, 'GAME', 0.215, 0.385, 0.026, fg=INK3, center=True, italic=SK * 0.6)
-        self._text(box, 'PAUSED', 0.215, 0.345, 0.034, fg=INK, center=True, italic=SK * 0.6)
-        bw, bh = 0.64, 0.094
-        self._button('pause', box, -bw / 2, 0.135, bw, bh, '继续游戏', on_resume, style='primary', align='center',
-                     text_scale=0.046)
-        self._button('pause', box, -bw / 2, 0.005, bw, bh, '重新开始', on_restart, align='center')
-        self._button('pause', box, -bw / 2, -0.125, bw, bh, '返回主菜单', on_menu, align='center')
-        fz = -0.30
-        cw_ = self._tw('Esc', 0.020) + 0.032
-        tx = self._tw('按      继续比赛', 0.028)
-        x = -tx * 0.5
-        self._text(box, '按', x, fz, 0.028, fg=INK3, center=True)
-        self._chip(box, x + self._tw('按 ', 0.028), fz, 'Esc', INK, scale=0.020)
-        self._text(box, '继续比赛', x + self._tw('按 ', 0.028) + cw_ + 0.012, fz, 0.028, fg=INK3, center=True)
-        L.show(speed=7.0)
-        self._anim(0.32, lambda t: (box.setScale(_lerp(0.9, 1.0, t)), box.setZ(-0.05 * (1 - t))), owner='pause',
-                   ease=ease_out_back)
-        if band is not None:
-            self._anim(0.40, lambda t: band.setX(-3.0 * (1 - t)), owner='pause')
+        s = (self.bug or {}).get('s')
+        w, h = 560, 478 if s else 390
+        box, body = self._modal('pause', w, h, self._event_sub, NAVY_L)
+        head = self._modal_part('pause', body, 0.10)
+        self._label(head, '比赛暂停', -w / 2 + 40, -HEAD - 52, 42)
+        self._label(head, 'PAUSED', w / 2 - 40, -HEAD - 56, 20, MIST, 'right')
+        self._bake(head)
+        top = HEAD + 100
+        if s:                                   # current score strip
+            row = self._modal_part('pause', body, 0.18)
+            cz = -top - 34
+            Box(row, -w / 2 + 40, cz - 30, w / 2 - 40, cz + 30, NAVY_D)
+            for side, d, al in (('P', -1, 'left'), ('A', 1, 'right')):
+                x = d * (w / 2 - 40)
+                Box(row, min(x, x - d * 6), cz - 30, max(x, x - d * 6), cz + 30, TEAM[side])
+                Box(row, d * 34 - 30, cz - 22, d * 34 + 30, cz + 22, WHITE)
+                name = self._team_names[side][0]
+                self._label(row, name, x - d * 22, cz, min(24, 24 * 130 / self._tw(name, 24)), WHITE, al)
+                self._label(row, str(s[side]), d * 34, cz, 30, NAVY, 'center')
+            self._bake(row)
+            top += 88
+        y = (h * 0.5 - top - 34) * PX
+        bw, bh, gap = (w - 80) * PX, 54 * PX, 66 * PX
+        self._modal_buttons('pause', box, [(-bw / 2, y - i * gap, bw, bh, text, cmd, i == 0) for i, (text, cmd) in
+                                           enumerate((('继续比赛', on_resume), ('重新开始', on_restart),
+                                                      ('返回主菜单', on_menu)))], 0.18)
+        self._label(self._modal_part('pause', body, 0.25, 0), '按 Esc 继续比赛', 0, -h + 26, 15, MIST, 'center')
+        self.L['pause'].show(speed=8.0)
 
     def hide_pause(self):
         L = self.L['pause']
         if L.visible:
             L.hide(speed=8.0, on_hidden=lambda: (self._kill_anims('pause'), L.clear()))
 
+    # ================================================================== result board
+    def _end_games(self, stats):
+        """Every finished game as (P, A) plus the games won; the score bug has seen all but the last one."""
+        def pair(key):
+            m = PAIR.match(stats.pop(key, ''))
+            return (int(m[1]), int(m[3])) if m else None
+        won, last = pair('局分'), pair('末局比分') or pair('比分')
+        games = list(((self.bug or {}).get('s') or {}).get('hist', ()))
+        if last:
+            games.append(last)
+        if won:
+            games = games[:max(1, sum(won))]
+        else:
+            won = (sum(p > a for p, a in games), sum(a > p for p, a in games))
+        return games, won
+
     def show_end(self, won, stats, on_again, on_menu):
         self.log.append(('show_end', (won, dict(stats or {}))))
-        L = self.L['end']
-        self._kill_anims('end')
-        L.clear()
-        tc = RED if won else BLUE
-        tcd = RED_D if won else BLUE_D
-        _d, band = self._modal_dim(L, 0.62, accent=tc, accent2=INK if won else RED)
-        stats = dict(stats or {})
-        c = L.a['c']
-        box = c.attachNewNode('box')
-        box.setTransparency(TransparencyAttrib.MAlpha)
-        rows = [(str(k), str(v)) for k, v in stats.items() if k != '比分']
-        sc = str(stats.get('比分', ''))
-        row_h = 0.066
-        w = 1.24
-        z_score = -0.42
-        z_div = -0.50 if sc else -0.36
-        z_tab = z_div - 0.085
-        table_bot = z_tab - len(rows) * row_h
-        H = -(table_bot - 0.19)
-        ytop = min(0.95, H * 0.5 + 0.06)
-        inner = box.attachNewNode('inner')
-        inner.setZ(ytop)
-        Card(inner, -w / 2, -H, w / 2, -0.12, col=_vgrad(WHITE, (0.95, 0.955, 0.965, 1)), shadow=0.45, c=0.010,
-             sh_off=(0.016, -0.024), sh_spread=0.07)
-        # hero block
-        hero = inner.attachNewNode('hero')
-        hsk = _skew(hero, SK, 0, -0.17)
-        hx0, hx1 = -w / 2 - 0.08, w / 2 - 0.02
-        self._rect(hsk, hx0 + 0.018, -0.15 - 0.016, hx1 + 0.018, 0.15 - 0.016, (0.0, 0.01, 0.03, 0.22), c=0.0)
-        self._rect(hsk, hx0, -0.15, hx1, 0.15, _vgrad(_bright(tc, 1.06), _lerpc(tc, tcd, 0.45)), c=0.005)
-        self._rect(hsk, hx1 + 0.016, -0.15, hx1 + 0.05, 0.15, INK, c=0.0)
-        self._rect(hsk, hx1 + 0.062, -0.15, hx1 + 0.074, 0.15, tc, c=0.0)
-        self._rect(hsk, hx0, -0.15, hx0 + 0.035, 0.15, INK, c=0.0)
-        title = '胜利！' if won else '惜败'
-        tn = hero.attachNewNode('title')
-        tn.setPos(-w / 2 + 0.05, 0, -0.17)
-        self._text(tn, title, 0, 0, 0.175, fg=WHITE, center=True, italic=SK * 0.85, shadow=(0, 0, 0.03, 0.25))
-        self._text(hero, 'VICTORY' if won else 'DEFEAT', w / 2 - 0.09, -0.135, 0.062, fg=WHITE, align='right',
-                   center=True, italic=SK * 0.85)
-        self._text(hero, EVENT_NAME + ' · ' + ('冠军' if won else '再接再厉'), w / 2 - 0.105, -0.215, 0.024,
-                   fg=(1, 1, 1, 0.85), align='right', center=True)
-        if sc:
-            self._text(inner, sc, 0, z_score, 0.085, fg=INK, align='center', center=True, italic=SK * 0.8)
-            half = self._tw(sc, 0.085) * 0.5
-            for x0, col, name, al in ((-half - 0.07, RED, '你', 'right'), (half + 0.07, BLUE, '电脑', 'left')):
-                self._chip(inner, x0, z_score, name, col, scale=0.034, padx=0.03, align=al)
-        tx0, tx1 = -w / 2 + 0.07, w / 2 - 0.07
-        self._rect(inner, tx0, z_div, tx1, z_div + 0.003, LINE, c=0.0)
-        self._rect(inner, tx0, z_div, tx0 + 0.12, z_div + 0.005, tc, c=0.0)
-        if rows:
-            self._text(inner, '比赛数据', tx0 + 0.02, z_div - 0.045, 0.030, fg=INK, center=True)
-            self._text(inner, 'MATCH STATS', tx0 + 0.04 + self._tw('比赛数据', 0.030), z_div - 0.046, 0.019, fg=INK3,
-                       center=True)
-            hx = tx1 - 0.03
-            self._text(inner, '电脑', hx, z_div - 0.045, 0.026, fg=BLUE, align='right', center=True)
-            hx -= self._tw('电脑', 0.026) + 0.014
-            self._text(inner, '/', hx, z_div - 0.045, 0.026, fg=INK3, align='right', center=True)
-            hx -= self._tw('/', 0.026) + 0.014
-            self._text(inner, '你', hx, z_div - 0.045, 0.026, fg=RED, align='right', center=True)
-        z = z_tab
-        for i, (k, v) in enumerate(rows):
-            if i % 2 == 0:
-                self._rect(inner, tx0, z - row_h, tx1, z, (0.0, 0.02, 0.06, 0.045), c=0.004)
-            cz = z - row_h * 0.5
-            self._text(inner, k, tx0 + 0.03, cz, 0.033, fg=INK2, center=True)
-            self._text(inner, v, tx1 - 0.03, cz, 0.036, fg=INK, align='right', center=True)
-            z -= row_h
-        bw, bh = 0.46, 0.094
-        by = -H + 0.095
-        self._button('end', inner, -bw - 0.03, by, bw, bh, '再来一局', on_again, style='primary', align='center',
-                     text_scale=0.044)
-        self._button('end', inner, 0.03, by, bw, bh, '返回主菜单', on_menu, align='center')
-        L.show(speed=4.0)
-        box.setZ(-0.12)
-        self._anim(0.45, lambda t: box.setZ(-0.12 * (1 - t)), owner='end')
-        self._anim(0.45, lambda t: (hero.setX(-2.4 * (1 - t))), delay=0.05, owner='end',
-                   ease=lambda k: ease_out_back(k, 1.2))
-        self._anim(0.55, lambda t: tn.setScale(_lerp(1.6, 1.0, t)), delay=0.2, owner='end', ease=ease_out_back)
-        if band is not None:
-            self._anim(0.5, lambda t: band.setX(3.0 * (1 - t)), owner='end')
+        stats = {str(k): str(v) for k, v in (stats or {}).items()}
+        games, total = self._end_games(stats)
+        bars = [(re.sub(r'\s*\(.*\)', '', k), PAIR.match(v)) for k, v in stats.items() if PAIR.match(v)]
+        info = ['%s  %s' % kv for kv in stats.items() if not PAIR.match(kv[1])]
+        w, hero, cap, row, sr = 1000, 100, 34, 58, 42
+        z_rows = HEAD + hero + cap
+        z_stats = z_rows + 2 * row + 24
+        z_info = z_stats + sr * len(bars) + 14
+        h = z_info + (44 if info else 0) + 88
+        winner = 'P' if won else 'A'
+        box, body = self._modal('end', w, h, '%s · %s · 比赛结束' % (self._event_sub, EVENT_ROUND), TEAM[winner])
+        x0, x1 = -w / 2, w / 2
+
+        n = self._modal_part('end', body, 0.15)
+        cz = -HEAD - hero * 0.5
+        self._label(n, '胜利' if won else '惜败', x0 + 40, cz, 62)
+        self._label(n, 'VICTORY' if won else 'DEFEAT', x0 + 40 + self._tw('胜利', 62) + 26, cz - 8, 26,
+                    _alpha(WHITE, 0.75))
+        self._label(n, '%s  夺得冠军' % self._team_names[winner][0], x1 - 40, cz, 24, GOLD, 'right')
+        self._bake(n)
+
+        # game-by-game table
+        cw, tw_ = 78, 96
+        x_tot = x1 - 40 - tw_
+        x_g = x_tot - cw * len(games)
+        n = self._modal_part('end', body, 0.24, 0)
+        cz = -HEAD - hero - cap * 0.5 - 2
+        self._label(n, '总比分', x0 + 40, cz, 16, MIST)
+        self._label(n, '局分', x_tot + tw_ * 0.5, cz, 16, GOLD, 'center')
+        for i in range(len(games)):
+            self._label(n, '第%d局' % (i + 1), x_g + cw * (i + 0.5), cz, 16, MIST, 'center')
+        for j, side in enumerate('PA'):
+            n = self._modal_part('end', body, 0.28 + 0.08 * j)
+            y1 = -z_rows - j * row - (2 if j else 0)
+            y0, cz = y1 - row + 2, y1 - row * 0.5 + 1
+            Box(n, x0 + 40, y0, x_tot, y1, NAVY_D)
+            Box(n, x_tot, y0, x1 - 40, y1, _vgrad(TEAM[side], TEAM_D[side]) if side == winner else NAVY_L)
+            Box(n, x0 + 40, y0, x0 + 46, y1, TEAM[side])
+            self._emblem(n, side, x0 + 58, cz - 19, 38)
+            name, tag = self._team_names[side]
+            self._label(n, name, x0 + 114, cz, 28, WHITE if side == winner else MIST)
+            self._label(n, tag, x0 + 114 + self._tw(name, 28) + 14, cz - 2, 15, MIST)
+            for i, g in enumerate(games):
+                v, o = g[j], g[1 - j]
+                self._label(n, str(v), x_g + cw * (i + 0.5), cz, 30, WHITE if v > o else _alpha(MIST, 0.75), 'center')
+            self._label(n, str(total[j]), x_tot + tw_ * 0.5, cz, 36, WHITE, 'center')
+            self._bake(n)
+
+        # statistics: bars grow outwards from the label column
+        for i, (label, m) in enumerate(bars):
+            n = self._modal_part('end', body, 0.42 + 0.05 * i, 0)
+            cz = -z_stats - sr * (i + 0.5)
+            vals = int(m[1]), int(m[3])
+            texts = m[1] + (m[2] or ''), m[3] + (m[4] or '')
+            Box(n, x0 + 40, cz - sr * 0.5, x1 - 40, cz - sr * 0.5 + 1, HAIR)
+            self._label(n, label, 0, cz, 19, WHITE, 'center')
+            for d, v, text, side in ((-1, vals[0], texts[0], 'P'), (1, vals[1], texts[1], 'A')):
+                lead = v >= max(vals)
+                a, b = d * 100, d * 380
+                Box(n, min(a, b), cz - 5, max(a, b), cz + 5, (0, 0, 0, 0.35))
+                self._label(n, text, d * (w / 2 - 40), cz, 24, WHITE if lead else MIST, 'left' if d < 0 else 'right')
+                if v:
+                    bar = Box(n, 0, cz - 5, 1, cz + 5, TEAM[side] if lead else _alpha(TEAM[side], 0.6))
+                    reach = (b - a) * v / max(vals)
+                    self._anim(0.7, (lambda br, x, r, y: lambda t: br.rect(min(x, x + r * t), y - 5, max(x, x + r * t),
+                                                                           y + 5))(bar, a, reach, cz),
+                               delay=0.55 + 0.05 * i, owner='end')
+        if info:
+            n = self._modal_part('end', body, 0.60, 0)
+            self._label(n, '      '.join(info), 0, -z_info - 18, 18, MIST, 'center')
+        bw, bh, y = 0.62, 0.100, (h * 0.5 - h + 50) * PX
+        self._modal_buttons('end', box, [(-bw - 0.015, y, bw, bh, '再来一局', on_again, True),
+                                         (0.015, y, bw, bh, '返回主菜单', on_menu, False)], 0.60)
+        self.L['end'].show(speed=9.0)
 
     def hide_end(self):
         L = self.L['end']
