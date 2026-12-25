@@ -1,31 +1,19 @@
-"""Smooth parametric surfaces for the characters: lofts, patches, tubes, sculpted head."""
+"""Smooth parametric surfaces for the characters: lofts, patches, tubes, sculpted head, plus the soft
+(skinned) meshes that bend across a joint without a seam."""
 import math
 import bisect as _bisect
-from panda3d.core import NodePath, Vec3, GeomVertexFormat, GeomVertexData, GeomVertexWriter, Geom, GeomTriangles, GeomNode
-from ..anim.skeleton import _norm
+from panda3d.core import (
+    BoundingSphere, Filename, Geom, GeomNode, GeomTriangles, GeomVertexAnimationSpec, GeomVertexArrayFormat,
+    GeomVertexData, GeomVertexFormat, GeomVertexWriter, InternalName, LColor, Mat4, NodePath, PNMImage, PNMTextMaker,
+    Point3, Quat, SamplerState, SparseArray, Texture, TransformBlend, TransformBlendTable, UserVertexTransform, Vec3)
 
 
 SKIN = (0.93, 0.76, 0.62, 1)
 HAIR = (0.08, 0.06, 0.05, 1)
 SHORTS = (0.10, 0.11, 0.14, 1)
 SOCK = (0.96, 0.96, 0.96, 1)
-SOLE = (0.90, 0.90, 0.90, 1)
-SHOE = (0.97, 0.97, 0.97, 1)
 GUM_SOLE = (0.74, 0.54, 0.28, 1)
-
-
-def _scale_col(c, k):
-    return (max(0.0, min(1.0, c[0] * k)),
-            max(0.0, min(1.0, c[1] * k)),
-            max(0.0, min(1.0, c[2] * k)),
-            c[3] if len(c) > 3 else 1.0)
-
-
-def _mix_col(a, b, t):
-    return (a[0] + (b[0] - a[0]) * t,
-            a[1] + (b[1] - a[1]) * t,
-            a[2] + (b[2] - a[2]) * t,
-            1.0)
+TAU = 2.0 * math.pi
 
 
 def _lum(c):
@@ -35,311 +23,6 @@ def _lum(c):
 def _cdist(a, b):
     return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
 
-
-def _eval_sec(sections, z):
-    """Linearly interpolate (rx, ry, cx, cy) along sorted z sections."""
-    s0, s1 = sections[0], sections[-1]
-    asc = s1[0] >= s0[0]
-    if (asc and z <= s0[0]) or (not asc and z >= s0[0]):
-        s = s0
-        return s[1], s[2], (s[3] if len(s) > 3 else 0.0), (s[4] if len(s) > 4 else 0.0)
-    if (asc and z >= s1[0]) or (not asc and z <= s1[0]):
-        s = s1
-        return s[1], s[2], (s[3] if len(s) > 3 else 0.0), (s[4] if len(s) > 4 else 0.0)
-    for i in range(len(sections) - 1):
-        a, b = sections[i], sections[i + 1]
-        if (asc and a[0] <= z <= b[0]) or (not asc and b[0] <= z <= a[0]):
-            dz = b[0] - a[0]
-            t = (z - a[0]) / dz if abs(dz) > 1e-8 else 0.0
-            acx = a[3] if len(a) > 3 else 0.0
-            acy = a[4] if len(a) > 4 else 0.0
-            bcx = b[3] if len(b) > 3 else 0.0
-            bcy = b[4] if len(b) > 4 else 0.0
-            return (a[1] + (b[1] - a[1]) * t,
-                    a[2] + (b[2] - a[2]) * t,
-                    acx + (bcx - acx) * t,
-                    acy + (bcy - acy) * t)
-    s = s1
-    return s[1], s[2], (s[3] if len(s) > 3 else 0.0), (s[4] if len(s) > 4 else 0.0)
-
-
-def _surf_pt(sections, z, a, power=2.0, deform=None, offset=0.0):
-    """Point on a sculpted superellipse loft surface, optionally displaced outward by `offset`."""
-    rx, ry, cx, cy = _eval_sec(sections, z)
-    ca, sa = math.cos(a), math.sin(a)
-    e = 2.0 / power
-    p = Vec3(cx + rx * math.copysign(abs(ca) ** e, ca),
-             cy + ry * math.copysign(abs(sa) ** e, sa),
-             z)
-    if deform is not None:
-        p = deform(z, a, p)
-    if offset != 0.0:
-        d = Vec3(p.x - cx, p.y - cy, 0.0)
-        if d.lengthSquared() > 1e-10:
-            d.normalize()
-            p = p + d * offset
-    return p
-
-
-def _sculpt_loft(sections, segs=26, color=(1, 1, 1, 1), name="sloft", power=2.0, close=True, deform=None):
-    """High-resolution superellipse loft with optional anatomical surface deformation."""
-    rings = []
-    centers = []
-    e = 2.0 / power
-    for s in sections:
-        z, rx, ry = s[0], s[1], s[2]
-        cx = s[3] if len(s) > 3 else 0.0
-        cy = s[4] if len(s) > 4 else 0.0
-        ring = []
-        for j in range(segs):
-            a = 2.0 * math.pi * j / segs
-            ca, sa = math.cos(a), math.sin(a)
-            p = Vec3(cx + rx * math.copysign(abs(ca) ** e, ca),
-                     cy + ry * math.copysign(abs(sa) ** e, sa),
-                     z)
-            if deform is not None:
-                p = deform(z, a, p)
-            ring.append(p)
-        rings.append(ring)
-        centers.append(Vec3(sum(q.x for q in ring) / segs, sum(q.y for q in ring) / segs,
-                            sum(q.z for q in ring) / segs))
-    nr = len(rings)
-
-    def P(i, j):
-        i = max(0, min(nr - 1, i))
-        return rings[i][j % segs]
-
-    total = nr * segs + (2 if close else 0)
-    vdata = GeomVertexData(name, GeomVertexFormat.getV3n3c4t2(), Geom.UHStatic)
-    vdata.setNumRows(total)
-    vw = GeomVertexWriter(vdata, "vertex")
-    nw = GeomVertexWriter(vdata, "normal")
-    cw = GeomVertexWriter(vdata, "color")
-    tw = GeomVertexWriter(vdata, "texcoord")
-    up = 1.0 if sections[-1][0] > sections[0][0] else -1.0
-    col_fn = callable(color)
-    for i in range(nr):
-        fi = i / max(1, nr - 1)
-        for j in range(segs):
-            p = rings[i][j]
-            tu = P(i, j + 1) - P(i, j - 1)
-            tv = P(i + 1, j) - P(i - 1, j)
-            n = tu.cross(tv)
-            out = p - centers[i]
-            if n.lengthSquared() < 1e-12:
-                n = out
-            if out.lengthSquared() > 1e-12 and n.dot(out) < 0:
-                n = -n
-            if n.lengthSquared() < 1e-12:
-                n = Vec3(0, 0, up if i == nr - 1 else -up)
-            n.normalize()
-            c = color(fi, 2.0 * math.pi * j / segs, p) if col_fn else color
-            vw.addData3(p); nw.addData3(n); cw.addData4(*c); tw.addData2(j / segs, fi)
-    tris = GeomTriangles(Geom.UHStatic)
-    for i in range(nr - 1):
-        for j in range(segs):
-            a = i * segs + j
-            b = i * segs + (j + 1) % segs
-            c = (i + 1) * segs + j
-            d = (i + 1) * segs + (j + 1) % segs
-            if up > 0:
-                tris.addVertices(a, b, d)
-                tris.addVertices(a, d, c)
-            else:
-                tris.addVertices(a, d, b)
-                tris.addVertices(a, c, d)
-    if close:
-        bi = nr * segs
-        ti = bi + 1
-        c0 = color(0.0, 0.0, centers[0]) if col_fn else color
-        c1 = color(1.0, 0.0, centers[-1]) if col_fn else color
-        vw.addData3(centers[0]); nw.addData3(Vec3(0, 0, -up)); cw.addData4(*c0); tw.addData2(0.5, 0)
-        vw.addData3(centers[-1]); nw.addData3(Vec3(0, 0, up)); cw.addData4(*c1); tw.addData2(0.5, 1)
-        for j in range(segs):
-            a = j
-            b = (j + 1) % segs
-            c = (nr - 1) * segs + j
-            d = (nr - 1) * segs + (j + 1) % segs
-            if up > 0:
-                tris.addVertices(bi, b, a)
-                tris.addVertices(ti, c, d)
-            else:
-                tris.addVertices(bi, a, b)
-                tris.addVertices(ti, d, c)
-    geom = Geom(vdata)
-    geom.addPrimitive(tris)
-    node = GeomNode(name)
-    node.addGeom(geom)
-    return NodePath(node)
-
-
-def _surf_patch(sections, z_fn, a_fn, nu=12, nv=6, color=(1, 1, 1, 1), name="patch",
-                power=2.0, deform=None, offset=0.0024):
-    """Build a curved panel conforming to `sections`/`deform` with radial clearance `offset`.
-    z_fn(u, v) and a_fn(u, v) map (u, v) in [0, 1]^2 to (z, angle)."""
-    grid = []
-    centers = []
-    for iv in range(nv + 1):
-        v = iv / nv
-        row = []
-        crow = []
-        for iu in range(nu + 1):
-            u = iu / nu
-            z = z_fn(u, v)
-            a = a_fn(u, v)
-            _, _, cx, cy = _eval_sec(sections, z)
-            p = _surf_pt(sections, z, a, power=power, deform=deform, offset=offset)
-            row.append(p)
-            crow.append(Vec3(cx, cy, z))
-        grid.append(row)
-        centers.append(crow)
-    # determine consistent outward winding from center cell
-    ci, cj = nv // 2, nu // 2
-    du_c = grid[ci][min(nu, cj + 1)] - grid[ci][max(0, cj - 1)]
-    dv_c = grid[min(nv, ci + 1)][cj] - grid[max(0, ci - 1)][cj]
-    n_c = du_c.cross(dv_c)
-    out_c = grid[ci][cj] - centers[ci][cj]
-    flip = n_c.dot(out_c) < 0
-
-    total = (nv + 1) * (nu + 1)
-    vdata = GeomVertexData(name, GeomVertexFormat.getV3n3c4t2(), Geom.UHStatic)
-    vdata.setNumRows(total)
-    vw = GeomVertexWriter(vdata, "vertex")
-    nw = GeomVertexWriter(vdata, "normal")
-    cw = GeomVertexWriter(vdata, "color")
-    tw = GeomVertexWriter(vdata, "texcoord")
-    for iv in range(nv + 1):
-        for iu in range(nu + 1):
-            p = grid[iv][iu]
-            du = grid[iv][min(nu, iu + 1)] - grid[iv][max(0, iu - 1)]
-            dv = grid[min(nv, iv + 1)][iu] - grid[max(0, iv - 1)][iu]
-            n = du.cross(dv)
-            if flip:
-                n = -n
-            out = p - centers[iv][iu]
-            if n.lengthSquared() < 1e-12:
-                n = out
-            if out.lengthSquared() > 1e-12 and n.dot(out) < 0:
-                n = -n
-            if n.lengthSquared() < 1e-12:
-                n = Vec3(0, 1, 0)
-            n.normalize()
-            vw.addData3(p); nw.addData3(n); cw.addData4(*color); tw.addData2(iu / nu, iv / nv)
-    tris = GeomTriangles(Geom.UHStatic)
-    stride = nu + 1
-    for iv in range(nv):
-        for iu in range(nu):
-            a = iv * stride + iu
-            b = a + 1
-            c = a + stride
-            d = c + 1
-            if not flip:
-                tris.addVertices(a, b, d)
-                tris.addVertices(a, d, c)
-            else:
-                tris.addVertices(a, d, b)
-                tris.addVertices(a, c, d)
-    geom = Geom(vdata)
-    geom.addPrimitive(tris)
-    node = GeomNode(name)
-    node.addGeom(geom)
-    return NodePath(node)
-
-
-def _hair_lock(points, rx_list, ry_list, segs=10, color=HAIR, name="lock"):
-    """Sculpted tapered elliptical lock/ribbon along a 3D curve (for bangs, quiff, headband ties)."""
-    n = len(points)
-    rings = []
-    prev_u = None
-    for i, p in enumerate(points):
-        t = points[min(i + 1, n - 1)] - points[max(i - 1, 0)]
-        if t.lengthSquared() < 1e-10:
-            t = Vec3(0, 0, -1)
-        t.normalize()
-        if prev_u is None:
-            ref = Vec3(0, 1, 0) if abs(t.y) < 0.85 else Vec3(1, 0, 0)
-            u = t.cross(ref)
-        else:
-            u = prev_u - t * prev_u.dot(t)
-            if u.lengthSquared() < 1e-8:
-                ref = Vec3(0, 1, 0) if abs(t.y) < 0.85 else Vec3(1, 0, 0)
-                u = t.cross(ref)
-        u.normalize()
-        v = t.cross(u); v.normalize()
-        prev_u = u
-        rx, ry = rx_list[i], ry_list[i]
-        ring = []
-        for j in range(segs):
-            a = 2.0 * math.pi * j / segs
-            ring.append(p + u * (rx * math.cos(a)) + v * (ry * math.sin(a)))
-        rings.append(ring)
-
-    def P(i, j):
-        i = max(0, min(n - 1, i))
-        return rings[i][j % segs]
-
-    total = n * segs + 2
-    vdata = GeomVertexData(name, GeomVertexFormat.getV3n3c4t2(), Geom.UHStatic)
-    vdata.setNumRows(total)
-    vw = GeomVertexWriter(vdata, "vertex")
-    nw = GeomVertexWriter(vdata, "normal")
-    cw = GeomVertexWriter(vdata, "color")
-    tw = GeomVertexWriter(vdata, "texcoord")
-    for i in range(n):
-        for j in range(segs):
-            p = rings[i][j]
-            tu = P(i, j + 1) - P(i, j - 1)
-            tv = P(i + 1, j) - P(i - 1, j)
-            nrm = tu.cross(tv)
-            out = p - points[i]
-            if nrm.lengthSquared() < 1e-12:
-                nrm = out
-            if out.lengthSquared() > 1e-12 and nrm.dot(out) < 0:
-                nrm = -nrm
-            if nrm.lengthSquared() < 1e-12:
-                nrm = Vec3(0, 1, 0)
-            nrm.normalize()
-            vw.addData3(p); nw.addData3(nrm); cw.addData4(*color); tw.addData2(j / segs, i / max(1, n - 1))
-    bi = n * segs
-    ti = bi + 1
-    t0 = _norm(points[1] - points[0])
-    t1 = _norm(points[-1] - points[-2])
-    vw.addData3(points[0]); nw.addData3(-t0); cw.addData4(*color); tw.addData2(0.5, 0)
-    vw.addData3(points[-1]); nw.addData3(t1); cw.addData4(*color); tw.addData2(0.5, 1)
-    # determine consistent side winding from middle ring
-    mid = n // 2
-    tu0 = rings[mid][1] - rings[mid][0]
-    tv0 = rings[min(n - 1, mid + 1)][0] - rings[max(0, mid - 1)][0]
-    flip = tu0.cross(tv0).dot(rings[mid][0] - points[mid]) < 0
-    tris = GeomTriangles(Geom.UHStatic)
-    for i in range(n - 1):
-        for j in range(segs):
-            a = i * segs + j
-            b = i * segs + (j + 1) % segs
-            c = (i + 1) * segs + j
-            d = (i + 1) * segs + (j + 1) % segs
-            if not flip:
-                tris.addVertices(a, b, d)
-                tris.addVertices(a, d, c)
-            else:
-                tris.addVertices(a, d, b)
-                tris.addVertices(a, c, d)
-    for j in range(segs):
-        a = j
-        b = (j + 1) % segs
-        c = (n - 1) * segs + j
-        d = (n - 1) * segs + (j + 1) % segs
-        if not flip:
-            tris.addVertices(bi, b, a)
-            tris.addVertices(ti, c, d)
-        else:
-            tris.addVertices(bi, a, b)
-            tris.addVertices(ti, d, c)
-    geom = Geom(vdata)
-    geom.addPrimitive(tris)
-    node = GeomNode(name)
-    node.addGeom(geom)
-    return NodePath(node)
 
 # material groups -> (gloss, spec) for the game's GLSL shader
 _MATS = {
@@ -443,8 +126,10 @@ class _Prof:
     def __call__(self, a, z):
         rx, ry, cx, cy, pw = self.c(z)
         ca, sa = math.cos(a), math.sin(a)
-        e = 2.0 / pw
-        p = Vec3(cx + rx * math.copysign(abs(ca) ** e, ca), cy + ry * math.copysign(abs(sa) ** e, sa), z)
+        if pw > 2.001:          # scale the unit circle onto the superellipse: evenly spaced, no pinching
+            k = (abs(ca) ** pw + abs(sa) ** pw) ** (-1.0 / pw)
+            rx *= k; ry *= k
+        p = Vec3(cx + rx * ca, cy + ry * sa, z)
         if self.deform is not None:
             p = self.deform(p, a, z)
         return p
@@ -496,15 +181,18 @@ class _PSurf:
         n.normalize()
         return p, n
 
-    def mesh(self, pmap, nu, nv, color, name, off=0.0, wrap=False):
+    def mesh(self, pmap, nu, nv, color, name, off=0.0, wrap=False, uv=None, w=None, soft=None, shift=None,
+             bend=None):
         """pmap(u, v) -> (s, t) for u, v in [0, 1].  `off` and `color` may be callables:
-        off(u, v), color(s, t, p, u, v)."""
+        off(u, v), color(s, t, p, u, v).  uv(s, t) -> texture coordinates.  With `soft` the mesh goes
+        into that _Soft with bone weights w(s, t), moved by `shift`, instead of becoming a node.
+        bend(s, t, p, n) -> normal can soften the shading where two surfaces meet."""
         cols = nu if wrap else nu + 1
-        P, N, C = [], [], []
+        P, N, C, T, W = [], [], [], [], []
         cf, of = callable(color), callable(off)
         for j in range(nv + 1):
             v = j / nv
-            pr, nr, cr = [], [], []
+            pr, nr, cr, tr, wr = [], [], [], [], []
             for i in range(cols):
                 u = i / nu
                 s, t = pmap(u, v)
@@ -512,12 +200,21 @@ class _PSurf:
                 o = off(u, v) if of else off
                 if o:
                     p = p + n * o
-                pr.append(p); nr.append(n)
+                pr.append(p); nr.append(n if bend is None else bend(s, t, p, n))
                 cr.append(color(s, t, p, u, v) if cf else color)
-            P.append(pr); N.append(nr); C.append(cr)
-        return _grid_np(P, N, C, wrap, name)
+                if uv is not None:
+                    tr.append(uv(s, t))
+                if soft is not None:
+                    wr.append(w(s, t))
+                    if shift is not None:
+                        pr[-1] = p + shift
+            P.append(pr); N.append(nr); C.append(cr); T.append(tr); W.append(wr)
+        if soft is not None:
+            return soft.add(P, N, C, wrap, T if uv is not None else None, W)
+        return _grid_np(P, N, C, wrap, name, T if uv is not None else None)
 
-    def lip(self, smap, t_edge, tdir, r, off, nu, c_out, c_in, name, inner=0.012, wrap=True, nth=2):
+    def lip(self, smap, t_edge, tdir, r, off, nu, c_out, c_in, name, inner=0.012, wrap=True, nth=2,
+            uv=None, w=None, soft=None, shift=None):
         """Rolled fabric edge: continues the surface past t_edge (direction tdir = +1/-1 in t),
         curls inward with radius r and runs back `inner` (in t units) as an inner lining."""
         cols = nu if wrap else nu + 1
@@ -552,24 +249,33 @@ class _PSurf:
                     cc = c_in
                 nn = Vec3(nn); nn.normalize()
                 pr.append(pp); nr.append(nn); cr.append(cc)
-            P.append(pr); N.append(nr); C.append(cr)
-        return _grid_np(P, N, C, wrap, name, ref_normals=True)
+            P.append([p + shift for p in pr] if shift is not None else pr); N.append(nr); C.append(cr)
+        S = [smap(i / nu) for i in range(cols)]
+        T = [[uv(s, t_edge) for s in S]] * len(P) if uv is not None else None
+        if soft is not None:
+            return soft.add(P, N, C, wrap, T, [[w(s, t_edge) for s in S]] * len(P))
+        return _grid_np(P, N, C, wrap, name, T)
 
 
-def _grid_np(P, N, C, wrap, name, ref_normals=True):
-    nv1 = len(P)
-    cols = len(P[0])
-    vdata = GeomVertexData(name, GeomVertexFormat.getV3n3c4t2(), Geom.UHStatic)
-    vdata.setNumRows(nv1 * cols)
-    vw = GeomVertexWriter(vdata, "vertex")
-    nw = GeomVertexWriter(vdata, "normal")
-    cw = GeomVertexWriter(vdata, "color")
-    tw = GeomVertexWriter(vdata, "texcoord")
+def _write(vdata, base, P, N, C, T):
+    """Append one grid of vertices to vdata, starting at row `base`."""
+    w = [GeomVertexWriter(vdata, n) for n in ("vertex", "normal", "color", "texcoord")]
+    for x in w:
+        x.setRow(base)
+    vw, nw, cw, tw = w
+    nv1, cols = len(P), len(P[0])
     for j in range(nv1):
         for i in range(cols):
             vw.addData3(P[j][i]); nw.addData3(N[j][i]); cw.addData4(*C[j][i])
-            tw.addData2(i / max(1, cols - 1), j / max(1, nv1 - 1))
-    # winding: compare cell geometric normals with vertex normals (majority vote)
+            if T is not None:
+                tw.addData2(*T[j][i])
+            else:
+                tw.addData2(i / max(1, cols - 1), j / max(1, nv1 - 1))
+
+
+def _tris(tris, base, P, N, wrap):
+    """Triangulate a grid; the winding follows the vertex normals (majority vote)."""
+    nv1, cols = len(P), len(P[0])
     vote = 0.0
     ncell = cols if wrap else cols - 1
     for j in range(0, nv1 - 1, max(1, (nv1 - 1) // 4)):
@@ -578,25 +284,152 @@ def _grid_np(P, N, C, wrap, name, ref_normals=True):
             g = (P[j][i2] - P[j][i]).cross(P[j + 1][i] - P[j][i])
             vote += g.dot(N[j][i] + N[j + 1][i2])
     flip = vote < 0
-    tris = GeomTriangles(Geom.UHStatic)
     for j in range(nv1 - 1):
         for i in range(ncell):
             i2 = (i + 1) % cols
-            a = j * cols + i
-            b = j * cols + i2
-            c = (j + 1) * cols + i
-            d = (j + 1) * cols + i2
+            a, b = base + j * cols + i, base + j * cols + i2
+            c, d = a + cols, b + cols
             if not flip:
                 tris.addVertices(a, b, d)
                 tris.addVertices(a, d, c)
             else:
                 tris.addVertices(a, d, b)
                 tris.addVertices(a, c, d)
+
+
+def _geom_np(vdata, tris, name):
     geom = Geom(vdata)
     geom.addPrimitive(tris)
     node = GeomNode(name)
     node.addGeom(geom)
     return NodePath(node)
+
+
+def _grid_np(P, N, C, wrap, name, T=None):
+    vdata = GeomVertexData(name, GeomVertexFormat.getV3n3c4t2(), Geom.UHStatic)
+    vdata.setNumRows(len(P) * len(P[0]))
+    _write(vdata, 0, P, N, C, T)
+    tris = GeomTriangles(Geom.UHStatic)
+    _tris(tris, 0, P, N, wrap)
+    return _geom_np(vdata, tris, name)
+
+
+# ---------------------------------------------------------------------- soft (skinned) meshes
+_SOFT_FORMAT = None
+
+
+def _soft_format():
+    global _SOFT_FORMAT
+    if _SOFT_FORMAT is None:
+        f = GeomVertexFormat(GeomVertexFormat.getV3n3c4t2())
+        f.addArray(GeomVertexArrayFormat(InternalName.getTransformBlend(), 1, Geom.NTUint16, Geom.CIndex))
+        spec = GeomVertexAnimationSpec()
+        spec.setPanda()
+        f.setAnimation(spec)
+        _SOFT_FORMAT = GeomVertexFormat.registerFormat(f)
+    return _SOFT_FORMAT
+
+
+class _Soft:
+    """Several grids in one Geom whose vertices follow a weighted mix of bones.  Built once; node()
+    makes a copy bound to one player's bones (the vertex arrays are shared)."""
+
+    def __init__(self):
+        self.grids, self.n, self.blends, self.vdata = [], 0, {}, None
+        self.moving = SparseArray()                            # rows that depend on more than the first (still) bone
+
+    def add(self, P, N, C, wrap, T, W):
+        self.grids.append((P, N, C, wrap, T, W))
+        self.n += len(P) * len(P[0])
+
+    def _finish(self):
+        vd = GeomVertexData("soft", _soft_format(), Geom.UHStatic)
+        vd.setNumRows(self.n)
+        self.tris = GeomTriangles(Geom.UHStatic)
+        base = 0
+        for P, N, C, wrap, T, W in self.grids:
+            _write(vd, base, P, N, C, T)
+            bw = GeomVertexWriter(vd, InternalName.getTransformBlend())
+            bw.setRow(base)
+            i = base
+            for row in W:
+                for w in row:
+                    key = [round(x * 16.0) for x in w]
+                    key[key.index(max(key))] += 16 - sum(key)              # weights always add up to 1
+                    key = tuple(key)
+                    bw.addData1i(self.blends.setdefault(key, len(self.blends)))
+                    if key[0] < 16:
+                        self.moving.setBit(i)
+                    i += 1
+            _tris(self.tris, base, P, N, wrap)
+            base += len(P) * len(P[0])
+        self.vdata, self.grids = vd, None
+
+    def node(self, name, bones, reach=0.55):
+        if self.vdata is None:
+            self._finish()
+        table = TransformBlendTable()
+        for key in self.blends:
+            b = TransformBlend()
+            for t, k in zip(bones, key):
+                if k:
+                    b.addTransform(t, k / 16.0)
+            table.addBlend(b)
+        table.setRows(self.moving)
+        vd = GeomVertexData(self.vdata)
+        vd.setTransformBlendTable(table)
+        np = _geom_np(vd, self.tris, name)
+        lo, hi = np.getTightBounds()
+        np.node().setBounds(BoundingSphere(Point3((lo + hi) * 0.5), reach))
+        return np
+
+
+class _Bend:
+    """The extra bones around one joint: `half` turns half as far as the child (so knees, elbows and
+    shoulders keep their volume), `full` equals the child, both in the parent's space for a mesh
+    modelled in the bind pose; `back` is the same half-way bone seen from the child's space.
+    With `aim` (the child's -Z in the bind pose) only the swing counts, not the twist about the bone;
+    `turned` joints are bound half a turn about Z (thighs: their +Y faces back, so knees bend by +P)."""
+
+    def __init__(self, child, pivot, aim=None, turned=False):
+        self.child, self.pivot, self.turned = child, Vec3(pivot), turned
+        self.aim = None if aim is None else Vec3(aim)
+        self.half, self.full, self.back = (UserVertexTransform(n) for n in ("half", "full", "back"))
+        self.update()
+
+    def _set(self, bone, q, pivot):
+        m = Mat4()
+        q.extractToMatrix(m)
+        if pivot is not None:
+            m.setRow(3, pivot - q.xform(pivot))
+        bone.setMatrix(m)
+
+    def update(self):
+        q = Quat(self.child.getQuat())
+        if self.aim is not None:
+            d = q.xform(Vec3(0, 0, -1))
+            c = self.aim.cross(d)
+            q = Quat(max(1.0 + self.aim.dot(d), 1e-3), c.x, c.y, c.z)
+            q.normalize()
+        elif self.turned:
+            q = Quat(0.0, 0.0, 0.0, -1.0) * q
+        if q.getR() < 0.0:
+            q = -q
+        h = Quat(1.0 + q.getR(), q.getI(), q.getJ(), q.getK())
+        h.normalize()
+        self._set(self.half, h, self.pivot)
+        self._set(self.full, q, self.pivot)
+        h.conjugateInPlace()
+        self._set(self.back, h, None)
+
+
+def _span(t, r0, r1):
+    """Weights (parent, half, child) at distance t past a joint that bends over [-r0, r1]."""
+    if t <= 0.0:
+        k = max(0.0, 1.0 + t / r0)
+        return 1.0 - k, k, 0.0
+    k = min(1.0, t / r1)
+    return 0.0, 1.0 - k, k
 
 
 def _tube(points, radii, segs=8, color=(1, 1, 1, 1), name="tube", flat=1.0, up=None, cap=True, capn=2):
@@ -687,137 +520,95 @@ def _ell(rx, ry, rz, segs, rings, color, name, zmin=-1.0, zmax=1.0):
     return _grid_np(P, N, C, True, name)
 
 
-class _Head:
-    """Star-shaped head: superellipse z-slices ray-cast from an interior centre, plus sculpted
-    facial displacement.  Surface params: s = longitude (pi/2 = face), t = latitude."""
+class _Skull:
+    """Bare head seen from an interior centre: distance and normal tabulated over (longitude, latitude),
+    longitude pi/2 = face.  Hair, headband and ears are placed on it."""
     C = Vec3(0.0, 0.004, 0.112)
+    NL, NT, T0 = 96, 40, -0.80
 
-    def __init__(self, secs, face=None):
-        cv = _Curve(secs)
-        self.z0, self.z1 = secs[0][0], secs[-1][0]
-        self.nz = 240
-        self.tab = [cv(self.z0 + (self.z1 - self.z0) * k / self.nz) for k in range(self.nz + 1)]
-        self.face = face
-        self._memo = {}
-
-    def _slice(self, z):
-        f = (z - self.z0) / (self.z1 - self.z0) * self.nz
-        if f < 0.0 or f > self.nz:
-            return None
-        k = min(self.nz - 1, int(f))
-        t = f - k
-        a, b = self.tab[k], self.tab[k + 1]
-        return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t)
-
-    def _inside(self, x, y, z):
-        s = self._slice(z)
-        if s is None:
-            return False
-        rx, ry, cy, pw = s
-        return (abs(x) / rx) ** pw + (abs(y - cy) / ry) ** pw <= 1.0
-
-    def base_dir(self, d):
+    def __init__(self, prof):
+        z0, n = prof.z0, 240
+        dz = (prof.z1 - z0) / n
+        tab = [prof.c(z0 + dz * k) for k in range(n + 1)]
         C = self.C
-        cx, cy, cz = C.x, C.y, C.z
-        dx, dy, dz = d.x, d.y, d.z
-        z0, nz, tab = self.z0, self.nz, self.tab
-        sc = nz / (self.z1 - self.z0)
 
-        def F(m):
-            z = cz + dz * m
-            f = (z - z0) * sc
-            if f < 0.0 or f > nz:
-                return 1.0
-            k = min(nz - 1, int(f))
-            t = f - k
-            a, b = tab[k], tab[k + 1]
-            rx = a[0] + (b[0] - a[0]) * t
-            ry = a[1] + (b[1] - a[1]) * t
-            ccy = a[2] + (b[2] - a[2]) * t
-            pw = a[3] + (b[3] - a[3]) * t
-            return (abs(dx * m) / rx) ** pw + (abs(cy + dy * m - ccy) / ry) ** pw - 1.0
+        def outside(d, m):
+            f = (C.z + d.z * m - z0) / dz
+            if f < 0.0 or f > n:
+                return True
+            rx, ry, cx, cy, pw = tab[int(f)]
+            return (abs(d.x * m) / rx) ** pw + (abs(C.y + d.y * m - cy) / ry) ** pw > 1.0
 
-        lo, hi = 0.035, 0.17
-        flo, fhi = F(lo), F(hi)
-        for _ in range(11):
-            m = 0.5 * (lo + hi)
-            fm = F(m)
-            if fm <= 0.0:
-                lo, flo = m, fm
-            else:
-                hi, fhi = m, fm
-        # Illinois regula falsi polish (F is continuous inside the slice table)
-        side = 0
-        for _ in range(6):
-            if fhi == flo:
-                break
-            m = (lo * fhi - hi * flo) / (fhi - flo)
-            fm = F(m)
-            if fm <= 0.0:
-                lo, flo = m, fm
-                if side == -1:
-                    fhi *= 0.5
-                side = -1
-            else:
-                hi, fhi = m, fm
-                if side == 1:
-                    flo *= 0.5
-                side = 1
-            if abs(fm) < 1e-9:
-                break
-        m = lo if abs(flo) < abs(fhi) else hi
-        return Vec3(cx + dx * m, cy + dy * m, cz + dz * m)
+        self.dt = (math.pi / 2 - self.T0) / self.NT
+        self.r = []
+        for j in range(self.NT + 1):
+            row = []
+            for i in range(self.NL):
+                d = self.dir(TAU * i / self.NL, self.T0 + self.dt * j)
+                lo, hi = 0.03, 0.17
+                for _ in range(12):
+                    m = 0.5 * (lo + hi)
+                    if outside(d, m):
+                        hi = m
+                    else:
+                        lo = m
+                row.append(lo)
+            self.r.append(row)
+        for _ in range(2):                                     # smooth away the table steps
+            self.r = [[(row[i - 1] + 2.0 * row[i] + row[(i + 1) % self.NL]) * 0.25 for i in range(self.NL)] for row in self.r]
+            self.r = [self.r[0]] + [[(a + 2.0 * b + c) * 0.25 for a, b, c in zip(*self.r[j - 1:j + 2])]
+                                    for j in range(1, self.NT)] + [[sum(self.r[-1]) / self.NL] * self.NL]
 
     @staticmethod
     def dir(lon, lat):
         cl = math.cos(lat)
         return Vec3(cl * math.cos(lon), cl * math.sin(lon), math.sin(lat))
 
-    def base(self, lon, lat):
-        key = (lon, lat)
-        r = self._memo.get(key)
-        if r is None:
-            r = self.base_dir(self.dir(lon, lat))
-            if len(self._memo) < 200000:
-                self._memo[key] = r
-        return Vec3(r)
+    def dist(self, lon, lat):
+        u = (lon / TAU % 1.0) * self.NL
+        v = max(0.0, min(self.NT - 1e-6, (lat - self.T0) / self.dt))
+        i, j = int(u) % self.NL, int(v)
+        fu, fv = u - int(u), v - j
+        i2 = (i + 1) % self.NL
+        a, b = self.r[j], self.r[j + 1]
+        return (a[i] * (1 - fu) + a[i2] * fu) * (1 - fv) + (b[i] * (1 - fu) + b[i2] * fu) * fv
 
-    def full(self, lon, lat):
-        p = self.base(lon, lat)
-        if self.face is not None:
-            p = self.face(p)
-        return p
+    def pn(self, lon, lat, h=0.0):
+        """Point h above the skin, and the normal there."""
+        d, e = self.dir(lon, lat), 0.05
+        m = self.dist(lon, lat)
+        cl = max(0.05, math.cos(lat))
+        gx = (self.dist(lon + e, lat) - self.dist(lon - e, lat)) / (2 * e * cl * m)
+        gt = (self.dist(lon, min(math.pi / 2, lat + e)) - self.dist(lon, lat - e)) / (2 * e * m)
+        east = Vec3(-math.sin(lon), math.cos(lon), 0.0)
+        north = Vec3(-math.sin(lat) * math.cos(lon), -math.sin(lat) * math.sin(lon), math.cos(lat))
+        n = d - east * gx - north * gt
+        n.normalize()
+        return self.C + d * m + n * h, n
 
-    def surf(self, face=True, off=None):
-        fn = self.full if face else self.base
-        hint = lambda s, t, p: p - self.C
-        if off is None:
-            return _PSurf(fn, hint, 1e-4, 1e-4)
-        b = _PSurf(fn, hint, 1e-4, 1e-4)
 
-        def f2(s, t):
-            p, n = b.pn(s, t)
-            return p + n * off(s, t)
-        return _PSurf(f2, hint, 1e-4, 1e-4)
+def _normals(P, out, wrap):
+    """Smooth normals of a point grid by central differences; out(i, j) gives the outward side."""
+    nv, nc = len(P), len(P[0])
+    N = []
+    for j in range(nv):
+        row = []
+        for i in range(nc):
+            i0, i1 = ((i - 1) % nc, (i + 1) % nc) if wrap else (max(0, i - 1), min(nc - 1, i + 1))
+            n = (P[j][i1] - P[j][i0]).cross(P[min(nv - 1, j + 1)][i] - P[max(0, j - 1)][i])
+            o = out(i, j)
+            if n.lengthSquared() < 1e-18:
+                n = Vec3(o)
+            elif n.dot(o) < 0.0:
+                n = -n
+            n.normalize()
+            row.append(n)
+        N.append(row)
+    return N
 
 
 def _wrap_pi(a):
     return math.atan2(math.sin(a), math.cos(a))
-
-
-def _dir_to_ll(d):
-    d = Vec3(d); d.normalize()
-    return math.atan2(d.y, d.x), math.asin(max(-1.0, min(1.0, d.z)))
-
-
-def _slerp(a, b, t):
-    a = Vec3(a); b = Vec3(b); a.normalize(); b.normalize()
-    dot = max(-1.0, min(1.0, a.dot(b)))
-    om = math.acos(dot)
-    if om < 1e-5:
-        return a
-    so = math.sin(om)
-    return a * (math.sin((1 - t) * om) / so) + b * (math.sin(t * om) / so)
 
 
 class _Rng:
@@ -829,3 +620,133 @@ class _Rng:
     def __call__(self, a=0.0, b=1.0):
         self.s = (1103515245 * self.s + 12345) & 0x7FFFFFFF
         return a + (b - a) * (self.s / 0x7FFFFFFF)
+
+
+# ---------------------------------------------------------------------- printed kit (texture painting)
+_L, _R, _T, _B, _M, _Q = 0.09, 0.51, 0.91, 0.09, 0.50, 0.12      # stroke centre lines of a 0.6 x 1 digit box
+_OCT = [(_L, _B + _Q), (_L, _T - _Q), (_L + _Q, _T), (_R - _Q, _T), (_R, _T - _Q), (_R, _B + _Q), (_R - _Q, _B), (_L + _Q, _B)]
+_DIGITS = {
+    "0": [(_OCT, True)],
+    "1": [([(0.10, 0.74), (0.31, 0.90)], False), ([(0.33, 1.0), (0.33, 0.0)], False)],
+    "2": [([(_L, 0.70), (_L, _T - _Q), (_L + _Q, _T), (_R - _Q, _T), (_R, _T - _Q), (_R, 0.60), (_L, 0.27), (_L, _B),
+            (0.60, _B)], False)],
+    "3": [([(0.02, _T), (_R - _Q, _T), (_R, _T - _Q), (_R, _M + _Q), (_R - _Q, _M), (0.20, _M)], False),
+          ([(_R - _Q, _M), (_R, _M - _Q), (_R, _B + _Q), (_R - _Q, _B), (0.02, _B)], False)],
+    "4": [([(0.40, 0.0), (0.40, 1.0)], False), ([(0.33, _T), (_L, 0.36), (_L, 0.27), (0.60, 0.27)], False)],
+    "5": [([(0.57, _T), (_L, _T), (_L, 0.56), (_R - _Q, 0.56), (_R, 0.56 - _Q), (_R, _B + _Q), (_R - _Q, _B),
+            (_L + _Q, _B), (_L, _B + _Q), (_L, 0.27)], False)],
+    "6": [([(_R, 0.74), (_R, _T - _Q), (_R - _Q, _T), (_L + _Q, _T), (_L, _T - _Q), (_L, _B + _Q), (_L + _Q, _B),
+            (_R - _Q, _B), (_R, _B + _Q), (_R, 0.55 - _Q), (_R - _Q, 0.55), (_L, 0.55)], False)],
+    "7": [([(0.02, _T), (_R, _T), (_R, 0.76), (0.22, 0.0)], False)],
+    "8": [([(0.12 if x == _L else 0.48 if x == _R else x, 0.5 + 0.5 * y) for x, y in _OCT], True),
+          ([(x, 0.04 + 0.55 * y) for x, y in _OCT], True)],
+}
+_DIGITS["9"] = [([(0.60 - x, 1.0 - y) for x, y in _DIGITS["6"][0][0]], False)]
+
+
+class _Canvas:
+    """Anti-aliased polygon painter on a PNMImage (x right, y down, in pixels)."""
+
+    def __init__(self, w, h, color):
+        self.w, self.h = w, h
+        self.img = PNMImage(w, h, 3)
+        self.img.fill(*color[:3])
+        self._ink = {}
+
+    def _solid(self, color):
+        ink = self._ink.get(color[:3])
+        if ink is None:
+            ink = self._ink[color[:3]] = PNMImage(self.w, 1, 3)
+            ink.fill(*color[:3])
+        return ink
+
+    def poly(self, loops, color, alpha=1.0):
+        """Fill closed loops [(x, y) ...] together with the even-odd rule."""
+        ink = self._solid(color)
+        img, w = self.img, self.w
+        edges = []
+        for lp in loops:
+            for (x0, y0), (x1, y1) in zip(lp, lp[1:] + lp[:1]):
+                if y0 != y1:
+                    edges.append((x0, y0, x1, y1) if y0 < y1 else (x1, y1, x0, y0))
+        if not edges:
+            return
+        for y in range(max(0, int(min(e[1] for e in edges))), min(self.h, int(max(e[3] for e in edges)) + 1)):
+            yc = y + 0.5
+            xs = sorted(e[0] + (e[2] - e[0]) * (yc - e[1]) / (e[3] - e[1]) for e in edges if e[1] <= yc < e[3])
+            for x0, x1 in zip(xs[::2], xs[1::2]):
+                x0, x1 = max(0.0, x0), min(float(w), x1)
+                i0, i1 = int(math.ceil(x0)), int(x1)
+                if i1 > i0:
+                    if alpha >= 1.0:
+                        img.copySubImage(ink, i0, y, 0, 0, i1 - i0, 1)
+                    else:
+                        img.blendSubImage(ink, i0, y, 0, 0, i1 - i0, 1, alpha)
+                if i0 - x0 > 0.02:
+                    img.blend(i0 - 1, y, color[0], color[1], color[2], (i0 - x0) * alpha)
+                if x1 - i1 > 0.02 and i1 < w and i1 >= i0:
+                    img.blend(i1, y, color[0], color[1], color[2], (x1 - i1) * alpha)
+
+    def shade(self, y0, y1, color, a0, a1, x0=0, x1=None):
+        """Vertical gradient: `color` laid over the rows y0..y1 with opacity a0 -> a1."""
+        x1 = self.w if x1 is None else x1
+        ink = self._solid(color)
+        for y in range(int(y0), int(y1)):
+            a = a0 + (a1 - a0) * _sst(y0, y1, y)
+            if a > 0.004:
+                self.img.blendSubImage(ink, x0, y, 0, 0, x1 - x0, 1, a)
+
+    def stroke(self, path, width, color, closed=False, alpha=1.0):
+        """Thick polyline with mitred joints."""
+        n = len(path)
+        segs = [(path[i], path[(i + 1) % n]) for i in range(n if closed else n - 1)]
+        dirs = []
+        for (x0, y0), (x1, y1) in segs:
+            l = math.hypot(x1 - x0, y1 - y0)
+            dirs.append(((x1 - x0) / l, (y1 - y0) / l))
+        h = width * 0.5
+        side = [[], []]
+        for i in range(n):
+            a = dirs[i - 1] if (closed or i > 0) else dirs[0]
+            b = dirs[i % len(dirs)] if (closed or i < n - 1) else dirs[-1]
+            nx, ny = -(a[1] + b[1]), a[0] + b[0]
+            k = h * 2.0 / max(0.3, nx * nx + ny * ny)
+            for sd, sg in ((0, 1.0), (1, -1.0)):
+                side[sd].append((path[i][0] + nx * k * sg, path[i][1] + ny * k * sg))
+        if closed:
+            self.poly([side[0], side[1]], color, alpha)
+        else:
+            self.poly([side[0] + side[1][::-1]], color, alpha)
+
+    def number(self, text, cx, y0, h, color, rim=None, rim_w=0.0):
+        """Block digits, h pixels tall, centred on cx, top at y0; optional rim colour behind them."""
+        adv = 0.70 * h
+        x = cx - (adv * len(text) - 0.10 * h) * 0.5
+        for col, wd in ((rim, 0.175 * h + 2.0 * rim_w), (color, 0.175 * h)):
+            if col is None:
+                continue
+            for i, c in enumerate(text):
+                for path, closed in _DIGITS.get(c, ()):
+                    self.stroke([(x + i * adv + px * h, y0 + (1.0 - py) * h) for px, py in path], wd, col, closed)
+
+    def text(self, text, cx, base, size, color):
+        """Plain text with the first bold system font found; silently skipped without one."""
+        for path in ("C:/Windows/Fonts/arialbd.ttf", "C:/Windows/Fonts/msyhbd.ttc",
+                     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"):
+            path = Filename.fromOsSpecific(path)
+            if not path.exists():
+                continue
+            m = PNMTextMaker(path, 0)
+            if m.isValid():
+                m.setPixelSize(size)
+                m.setAlign(PNMTextMaker.ACenter)
+                m.setFg(LColor(*color))
+                m.generateInto(text, self.img, int(cx), int(base))
+                return
+
+    def texture(self, name):
+        t = Texture(name)
+        t.load(self.img)
+        t.setMinfilter(SamplerState.FTLinearMipmapLinear)
+        t.setAnisotropicDegree(8)
+        return t
