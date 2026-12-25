@@ -1,4 +1,6 @@
-"""Grand Tournament Stadium: lavender court mat, grand championship arena, animated crowd, officials."""
+"""Championship hall: violet court mat, stands and LED boards, animated crowd, officials."""
+from panda3d.core import BitMask32
+
 from . import court as _court
 from . import architecture as _arch
 from . import crowd as _crowd
@@ -14,6 +16,7 @@ court_texture = _court.court_texture
 floor_texture = _court.floor_texture
 net_texture = _court.net_texture
 grad_texture = _court.grad_texture
+SUN_MASK = BitMask32.bit(2)     # camera bit of the shadow-casting light (first_person.py uses the same one)
 
 
 class Arena:
@@ -27,6 +30,12 @@ class Arena:
         self._arch = _arch.build_architecture(self.hall, self.font)
         self._crowd = _crowd.CrowdManager(self.hall, _arch.LOWER_STANDS, _arch.UPPER_STANDS)
         self.crowd_groups = self._crowd.crowd_groups
+        # The key light sits above the roof: without this the roof, the cube and the light rows shade the whole court
+        # and nobody casts a shadow. Seats and spectators stay out of the shadow pass as well (cheaper).
+        for sun in parent.findAllMatches("**/+DirectionalLight"):
+            sun.node().setCameraMask(SUN_MASK)
+        for part in self.hall.getChildren():
+            part.hide(SUN_MASK)
         self._officials = _officials.build_officials(self.hall, self.font)
         self.umpire = self._officials.get("umpire_head")
 
@@ -44,8 +53,10 @@ class Arena:
         """Darken the hall and the crowd (first person: shuttle and players must stand out)."""
         if scale is None:
             self.hall.clearColorScale()
+            self._arch["root"].clearColorScale()
         else:
             self.hall.setColorScale(*scale)
+            self._arch["root"].setColorScale(1.5, 1.5, 1.5, 1)      # the building keeps more light than the crowd
 
     def update(self, dt):
         _court.update_net(self, dt)
