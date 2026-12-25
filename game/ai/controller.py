@@ -165,6 +165,8 @@ class AIController:
                     # full-charge heavy smash / jump smash: explosive put-away punch
                     extra = 0.065 + 0.085 * (1.0 - anticip)
                     self.react_timer = min(self.react_timer + extra, 0.21 + 0.24 * (1.0 - anticip))
+                if doubles:
+                    self.react_timer *= 0.75     # half the court to cover: set for the smash earlier
             self.plan = None
             self.swung = False
             self.jumped = False
@@ -189,6 +191,9 @@ class AIController:
                 return self._goto(pos, self._cover_point(w, brain, pos), dt, slow=False)
         if self.react_timer > 0:
             self.react_timer -= dt
+            if (brain is not None and w.predict_path and w.sim_time - brain.t_shot > 0.06
+                    and self.react_timer > w.predict_path[-1][0] - w.sim_time - 0.10 and self._last_ditch(w, pos)):
+                return Vec3(0, 0, 0)     # a killed shuttle is down before he has read it: a reflex dive is all there is
             if self.in_smash and self.in_power >= 0.40:
                 # realistic human freeze / split-step while visually reading heavy smash direction
                 return Vec3(0, 0, 0)
@@ -387,7 +392,8 @@ class AIController:
         opts = []
         if z >= 2.0:
             if st >= C.COST["smash"] and cy < 5.6:
-                opts.append(("smash", self.p["smash_p"] * (1.4 if cy < 4.0 else 0.8) * (1.5 if z >= 2.62 else 1.0)))
+                attack = 1.5 if getattr(w, "doubles", False) else 0.8         # doubles is the attacking game
+                opts.append(("smash", attack * self.p["smash_p"] * (1.4 if cy < 4.0 else 0.8) * (1.5 if z >= 2.62 else 1.0)))
             opts.append(("clear", 0.27 + (0.30 if pp.y > -2.6 else 0.0)))
             opts.append(("drive", 0.10 + (0.32 if pp.y > -3.4 else 0.0)))        # 平高球 behind a forward opponent
             opts.append(("drop", 0.30 + (0.35 if pp.y < -4.6 else 0.0)))
@@ -446,17 +452,20 @@ class AIController:
             # heavy charged / jump smash: high forced-error pressure -> decisive winner!
             smash_pressure = min(0.42, 0.03 + 0.36 * (pw ** 1.45) + (0.05 if (self.in_jump_smash and pw >= 0.60) else 0.0))
             p_err += smash_pressure * (1.15 - 0.35 * anticip)
+        doubles = getattr(w, "doubles", False)
+        if doubles and self.me.team == "A":
+            p_err *= C.DOUBLES_ERRORS
         p_err = min(0.88, p_err)
         if random.random() < p_err:
             self.fault = "net" if random.random() < (0.52 if self.in_smash else 0.45) else "out"
-        doubles = getattr(w, "doubles", False)
         if doubles:
             # doubles: hit into the space between / away from both opponents
             opps = [_L(o.pos, self.me.side) for o in self._opponents(w)]
             best, best_sc = 0.0, -1.0
-            for cand in (-2.4, -1.6, -0.8, 0.0, 0.8, 1.6, 2.4):
+            smash = shot in C.SMASHES                # smashes are placed: into the gap or down the line
+            for cand in (-2.7, -1.6, -0.8, 0.0, 0.8, 1.6, 2.7) if smash else (-2.4, -1.6, -0.8, 0.0, 0.8, 1.6, 2.4):
                 d = min(abs(cand - o.x) for o in opps)
-                sc = d + random.uniform(0, 0.6)
+                sc = d + random.uniform(0, 0.2 if smash else 0.6)
                 if sc > best_sc:
                     best, best_sc = cand, sc
             tx = best

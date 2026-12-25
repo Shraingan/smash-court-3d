@@ -21,6 +21,7 @@ loadPrcFileData("", ("load-display p3headlessgl\n" if sys.platform.startswith("l
 from game.actors.hitting import Hitting  # noqa: E402
 from game.actors.movement import Movement  # noqa: E402
 from game.app import Game  # noqa: E402
+from game.sim.flight import Flight  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--mode", default="单打")
@@ -88,7 +89,24 @@ def key_dir(self):
 Movement.key_dir = key_dir
 struck, gaps, played, rallies, reasons = [], {}, Counter(), [], Counter()
 late = []                                      # clip time minus contact time when the shuttle was struck
-strike, point = Hitting._strike, Game._point
+strike, point, launch = Hitting._strike, Game._point, Flight.launch
+heads, contacts, paths = {}, [], {}            # racket heads of the last frames; (athlete, dive?, point) of this frame
+
+
+def on_launch(self, a, shot, p, v, serve=False):
+    if not serve:
+        contacts.append((a, a.dive is not None, Vec3(p)))
+    launch(self, a, shot, p, v, serve)
+
+
+def to_path(p, path):
+    """Distance of point p from the way the racket head has taken."""
+    best = 9.0
+    for a, b in zip(path, path[1:]):
+        d = b - a
+        f = max(0.0, min(1.0, (p - a).dot(d) / max(1e-9, d.lengthSquared())))
+        best = min(best, (a + d * f - p).length())
+    return best
 
 
 def on_strike(self, a):
@@ -106,7 +124,7 @@ def on_point(self, winner, reason):
     point(self, winner, reason)
 
 
-Hitting._strike, Game._point = on_strike, on_point
+Hitting._strike, Game._point, Flight.launch = on_strike, on_point, on_launch
 g = Game()
 clock = ClockObject.getGlobalClock()
 clock.setMode(ClockObject.MNonRealTime)
@@ -127,6 +145,11 @@ for _ in range(args.frames):
     for a, p in struck:
         gaps.setdefault(a.key, []).append((a.char.sweet.getPos(g.render) - p).length())
     struck.clear()
+    for a in g.athletes:
+        heads[a.key] = heads.get(a.key, [])[-2:] + [a.char.sweet.getPos(g.render)]
+    for a, dive, p in contacts:
+        paths.setdefault("dive" if dive else a.key, []).append(to_path(p, heads[a.key]))
+    contacts.clear()
     if g.state == "end":
         break
 print("SIM OK score", g.match.score, "games", g.match.games)
@@ -134,6 +157,10 @@ if rallies:
     print("rallies %d  mean %.1f  longest %d" % (len(rallies), st.mean(rallies), g.longest))
 for k, v in gaps.items():
     print("%s  hits %d  racket-shuttle gap median %.2f m  p90 %.2f m" % (k, len(v), st.median(v), sorted(v)[int(len(v) * .9)]))
+for k, v in sorted(paths.items()):
+    v.sort()
+    print("PATH %-4s hits %3d  racket path to shuttle median %.2f  p90 %.2f  max %.2f m  over 0.45 m: %d" % (
+        k, len(v), st.median(v), v[int(len(v) * .9)], v[-1], sum(d > 0.45 for d in v)))
 print("longest frozen swing %.2f s   key press ->" % hold["longest"], dict(latency))
 if late:
     late.sort()
