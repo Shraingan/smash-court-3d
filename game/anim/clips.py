@@ -114,9 +114,9 @@ CLIPS = {
                            (0.26, OH_SMASH), (0.295, SM_F1), (0.37, SM_FOLLOW), (0.52, SM_FOLLOW2),
                            (0.78, READY)], 0.26, hold_at=0.12, blend_in=0.10),
     # struck in the air: the jump itself (height, legs) is the game's independent jump layer
-    "jump_smash": _mk("jump_smash", [(0, READY), (0.06, JS_LAUNCH), (0.13, JS_ARCH), (0.19, JS_LOAD),
+    "jump_smash": _mk("jump_smash", [(0, READY), (0.08, JS_LAUNCH), (0.145, JS_ARCH), (0.195, JS_LOAD),
                                      (0.225, JS_WHIP), (0.25, JS_HIT), (0.30, JS_F1), (0.41, JS_FOLLOW),
-                                     (0.56, JS_LAND), (0.82, READY)], 0.25, hold_at=0.13, blend_in=0.09),
+                                     (0.56, JS_LAND), (0.82, READY)], 0.25, hold_at=0.145, blend_in=0.09),
     "drop": _mk("drop", [(0, READY), (0.08, OH_PREP), (0.14, OH_TROPHY), (0.18, OH_FALL), (0.215, OH_LOAD),
                          (0.245, OH_WHIP), (0.27, OH_DROP), (0.33, DROP_FOLLOW), (0.45, DROP_FOLLOW2),
                          (0.72, READY)], 0.27, hold_at=0.13, blend_in=0.10),
