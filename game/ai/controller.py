@@ -161,6 +161,8 @@ class AIController:
                     # full-charge heavy smash / jump smash: explosive put-away punch
                     extra = 0.065 + 0.085 * (1.0 - anticip)
                     self.react_timer = min(self.react_timer + extra, 0.21 + 0.24 * (1.0 - anticip))
+                if doubles:
+                    self.react_timer *= 0.75     # half the court to cover: set for the smash earlier
             self.plan = None
             self.swung = False
             self.jumped = False
@@ -318,7 +320,8 @@ class AIController:
         opts = []
         if z >= 2.0:
             if st >= C.COST["smash"] and cy < 5.6:
-                opts.append(("smash", self.p["smash_p"] * (1.4 if cy < 4.0 else 0.8) * (1.5 if z >= 2.62 else 1.0)))
+                attack = 1.5 if getattr(w, "doubles", False) else 0.8         # doubles is the attacking game
+                opts.append(("smash", attack * self.p["smash_p"] * (1.4 if cy < 4.0 else 0.8) * (1.5 if z >= 2.62 else 1.0)))
             opts.append(("clear", 0.27 + (0.30 if pp.y > -2.6 else 0.0)))
             opts.append(("drive", 0.10 + (0.32 if pp.y > -3.4 else 0.0)))        # 平高球 behind a forward opponent
             opts.append(("drop", 0.30 + (0.35 if pp.y < -4.6 else 0.0)))
@@ -385,9 +388,10 @@ class AIController:
             # doubles: hit into the space between / away from both opponents
             opps = [_L(o.pos, self.me.side) for o in self._opponents(w)]
             best, best_sc = 0.0, -1.0
-            for cand in (-2.4, -1.6, -0.8, 0.0, 0.8, 1.6, 2.4):
+            smash = shot in C.SMASHES                # smashes are placed: into the gap or down the line
+            for cand in (-2.7, -1.6, -0.8, 0.0, 0.8, 1.6, 2.7) if smash else (-2.4, -1.6, -0.8, 0.0, 0.8, 1.6, 2.4):
                 d = min(abs(cand - o.x) for o in opps)
-                sc = d + random.uniform(0, 0.6)
+                sc = d + random.uniform(0, 0.2 if smash else 0.6)
                 if sc > best_sc:
                     best, best_sc = cand, sc
             tx = best

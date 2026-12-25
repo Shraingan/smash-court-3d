@@ -38,7 +38,8 @@ REACH = 1.30                 # body-zone radius
 CONTACT_R = 0.95             # radius around the clip's real contact point
 STRETCH = 0.10               # m: a shuttle this far out of reach (see REACH_BALL in hitting.py) is still worth trying
 HIT_GAP = 0.30               # m: the shuttle is hit when racket head and shuttle really are this close
-MIN_SWING = 0.085            # s: even the shortest reflex swing takes this long
+MIN_SWING = 0.12             # s: even the shortest reflex swing of the human takes this long ...
+AI_MIN_SWING = 0.085         # ... and of the computer (its reaction time comes on top)
 SWING_RATE = 1.35            # fastest playing speed of a swing; what is left is cut from the backswing
 LATE_FRAMES = 3              # racket and shuttle may still find each other this many frames after the ideal moment
 SWING_WAIT = 0.8             # computer: a swing with no shuttle on its way expires after this long
@@ -69,9 +70,9 @@ JUMP_G = 9.81
 LAND_LAG = 0.14              # seconds of reduced speed after landing
 
 # position assist: small automatic adjusting steps toward the hitting spot (never against the keys)
-ASSIST = {"第三人称": dict(range=0.75, speed=1.7, blend=0.18, reach=0.0, lunge=2.6),
+ASSIST = {"第三人称": dict(range=0.75, speed=1.7, blend=0.18, reach=0.0, lunge=2.9),
           "第一人称": dict(range=1.55, speed=3.0, blend=0.42, reach=0.22, lunge=3.6)}
-AI_LUNGE = 2.2               # same final adjusting step for the computer players
+AI_LUNGE = 2.7               # same final adjusting step for the computer players
 
 # ---------------------------------------------------------------- dive
 DIVE_BURST = 7.4             # initial horizontal lunge speed (m/s)

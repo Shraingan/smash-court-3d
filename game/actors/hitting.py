@@ -380,7 +380,7 @@ class Hitting:
             return True
         if kind == "smash" and a.stamina < C.COST["smash"]:
             kind = "clear"
-        m = self._meeting(a, kind, tmin=C.MIN_SWING)
+        m = self._meeting(a, kind, tmin=C.AI_MIN_SWING)
         if m is not None:
             clip = m[1]
         else:
@@ -389,7 +389,8 @@ class Hitting:
         c.play(clip)
         a.pending = self._new_swing(kind, clip, charge, [0, 0])
         if kind == "smash":
-            a.pending["charge"] = min(random.uniform(0.1, 0.35 + g.ctl_of(a).p["smash_p"]),
+            low = 0.35 if g.doubles else 0.1    # two defenders cover the court: it takes harder smashes to score
+            a.pending["charge"] = min(random.uniform(low, low + 0.25 + g.ctl_of(a).p["smash_p"]),
                                       max(0.0, (a.stamina - C.COST["smash"]) / C.CHARGE_EXTRA))
         return True
 
@@ -471,6 +472,7 @@ class Hitting:
         """Decide when and with which stroke racket and shuttle meet.  Returns whether they can."""
         g = self.g
         c = a.char
+        human = a is g.player
         left = c.clip.contact - c.clip_t
         if pend["missed"]:
             return False
@@ -484,7 +486,7 @@ class Hitting:
         if left < -0.5 * dt:
             return False
         # a late swing takes a short backswing, but it always needs some time
-        m = self._meeting(a, pend["kind"], pend["clip"], min(C.MIN_SWING, max(dt, left / C.SWING_RATE)))
+        m = self._meeting(a, pend["kind"], pend["clip"], min(C.MIN_SWING if human else C.AI_MIN_SWING, max(dt, left / C.SWING_RATE)))
         if m is None or m[2] > C.STRETCH + 1.5:
             return False
         eta, clip, far = m
