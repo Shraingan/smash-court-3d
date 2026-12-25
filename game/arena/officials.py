@@ -3,10 +3,20 @@
 Builds courtside championship props cleanly outside the player clearance zone
 [-4.1, +4.1] x [-8.1, +8.1] and inside the perimeter A-boards (x=+-6.8, y=+-9.6).
 """
+import array
+from functools import lru_cache
 import math
+import struct
+
 from panda3d.core import (
+    Geom,
+    GeomNode,
+    GeomTriangles,
+    GeomVertexData,
+    GeomVertexFormat,
     Mat3,
     NodePath,
+    PNMImage,
     Quat,
     TextNode,
     TransparencyAttrib,
@@ -15,6 +25,8 @@ from panda3d.core import (
 
 from ..models import primitives as M
 from ..view import shaders as S
+from .common import tex_from
+from .crowd import _blob, _draw_face, _draw_text, _rect, _span
 
 
 # ------------------------------------------------------------------ Palette
@@ -30,13 +42,15 @@ LAVENDER = (0.64, 0.54, 0.90, 1.0)
 GOLD = (0.88, 0.72, 0.32, 1.0)
 GOLD_SOFT = (0.94, 0.82, 0.48, 1.0)
 
-NAVY_BLAZER = (0.09, 0.13, 0.26, 1.0)
-NAVY_LAPEL = (0.06, 0.09, 0.19, 1.0)
-PLUM_POLO = (0.15, 0.12, 0.29, 1.0)
+NAVY_BLAZER = (0.13, 0.18, 0.36, 1.0)
+PLUM_POLO = (0.34, 0.24, 0.58, 1.0)
 WHITE_CRISP = (0.95, 0.96, 0.98, 1.0)
-SLACKS = (0.10, 0.11, 0.14, 1.0)
-SHOE_DARK = (0.06, 0.06, 0.08, 1.0)
-VEST_DARK = (0.11, 0.12, 0.15, 1.0)
+SLACKS = (0.17, 0.18, 0.23, 1.0)
+CHINOS = (0.40, 0.36, 0.30, 1.0)
+SHOE_DARK = (0.10, 0.09, 0.10, 1.0)
+VEST_DARK = (0.22, 0.24, 0.29, 1.0)
+TRACK_RED = (0.72, 0.10, 0.13, 1.0)
+TRACK_BLUE = (0.10, 0.27, 0.66, 1.0)
 
 SCREEN_GLOW = (0.44, 0.84, 0.97, 1.0)
 SCREEN_UI = (0.76, 0.66, 0.98, 1.0)
@@ -45,12 +59,12 @@ GAUGE_LINE = (0.58, 0.96, 1.00, 0.96)
 TALLY_RED = (1.00, 0.13, 0.15, 1.0)
 
 SKINS = [
-    (0.92, 0.75, 0.61, 1.0),
-    (0.86, 0.68, 0.53, 1.0),
-    (0.75, 0.56, 0.42, 1.0),
-    (0.95, 0.80, 0.67, 1.0),
-    (0.64, 0.46, 0.34, 1.0),
-    (0.89, 0.72, 0.58, 1.0),
+    (0.98, 0.79, 0.65, 1.0),
+    (0.94, 0.73, 0.57, 1.0),
+    (0.82, 0.61, 0.46, 1.0),
+    (1.00, 0.83, 0.71, 1.0),
+    (0.66, 0.47, 0.35, 1.0),
+    (0.96, 0.76, 0.61, 1.0),
 ]
 HAIRS = [
     (0.08, 0.07, 0.06, 1.0),
@@ -143,105 +157,398 @@ def _make_label(parent, text, color, pos, hpr, max_w, scale_cap, font=None, name
     return np
 
 
-def _add_head_details(pivot, skin, hair, headset=False, cap_color=None, cap_backward=False):
-    """Build a sculpted head centered slightly above pivot (z = 0.09)."""
-    # Sculpted cranium + subtle jaw taper
-    head = M.loft(
-        [
-            (0.015, 0.048, 0.056, 0.0, 0.010),
-            (0.048, 0.072, 0.084, 0.0, 0.008),
-            (0.095, 0.082, 0.094, 0.0, 0.002),
-            (0.145, 0.080, 0.091, 0.0, -0.002),
-            (0.185, 0.062, 0.072, 0.0, -0.004),
-            (0.205, 0.028, 0.032, 0.0, -0.005),
-        ],
-        segs=14,
-        color=skin,
-        name="head",
-    )
-    head.reparentTo(pivot)
-    # Nose bridge + ears
-    nose = M.ellipsoid(0.013, 0.020, 0.022, 8, 6, skin, "nose")
-    nose.reparentTo(pivot)
-    nose.setPos(0.0, 0.092, 0.095)
-    for sx in (-1, 1):
-        ear = M.ellipsoid(0.014, 0.018, 0.026, 8, 5, skin, "ear")
-        ear.reparentTo(pivot)
-        ear.setPos(sx * 0.082, -0.004, 0.100)
-        # Subtle eyes
-        eye = M.ellipsoid(0.010, 0.006, 0.008, 6, 4, (0.09, 0.08, 0.09, 1.0), "eye")
-        eye.reparentTo(pivot)
-        eye.setPos(sx * 0.030, 0.086, 0.114)
-        brow = M.box(0.026, 0.008, 0.007, hair, "brow")
-        brow.reparentTo(pivot)
-        brow.setPos(sx * 0.030, 0.088, 0.130)
+# ------------------------------------------------------------------ People
+# One atlas (1024 x 512) for skin and uniforms: faces on top, below them unrolled 256 x 192 uniforms
+# (front in the middle, neck at the top edge).
+_UNIFORMS = {"blazer": 0, "polo": 1, "vest": 2, "red": 3, "blue": 4, "plain": 5}
+_PEOPLE_TEX = None
 
-    # Hair volume (back + crown + side temples)
-    crown = M.ellipsoid(0.088, 0.098, 0.080, 14, 7, hair, "hair_crown", zmin=-0.15)
-    crown.reparentTo(pivot)
-    crown.setPos(0.0, -0.010, 0.132)
-    back_hair = M.ellipsoid(0.082, 0.068, 0.068, 12, 6, hair, "hair_back")
-    back_hair.reparentTo(pivot)
-    back_hair.setPos(0.0, -0.042, 0.102)
+
+def _uniform(name):
+    """Paint one unrolled uniform."""
+    c = PNMImage(256, 192, 3)
+    white = (0.95, 0.96, 0.98)
+    if name == "plain":
+        c.fill(1, 1, 1)
+        return c
+    base = {"blazer": NAVY_BLAZER, "polo": PLUM_POLO, "vest": VEST_DARK, "red": TRACK_RED, "blue": TRACK_BLUE}[name][:3]
+    dark, light = tuple(v * 0.62 for v in base), tuple(min(1.0, v * 1.5 + 0.03) for v in base)
+    c.fill(*base)
+    if name == "blazer":
+        for y in range(104):                                   # lapels, shirt V, tie
+            h = 26.0 * (1.0 - y / 104.0)
+            lap = 13.0 if y < 42 else (9.0 if y < 47 else 17.0 * max(0.0, 1.0 - (y - 47) / 60.0) + 1.0)
+            w = min(h, 6.0 if y < 14 else 3.6 + y / 24.0)
+            for r, col in ((h + lap + 1.2, dark), (h + lap, light), (h, white)):
+                _span(c, 128 - r, 128 + r, y, col)
+            if y > 5:
+                _span(c, 128 - w, 128 + w, y, (0.60, 0.48, 0.86) if (y // 9) % 3 else (0.90, 0.76, 0.40))
+        _rect(c, 127, 100, 2, 92, dark)
+        for y in (112, 134):
+            _blob(c, 133, y, 3, 3, (0.92, 0.76, 0.36), 0.9)
+        for x in (78, 158):
+            _rect(c, x, 150, 24, 7, light)
+            _rect(c, x, 157, 24, 1, dark)
+        _rect(c, 170, 72, 16, 4, (0.72, 0.62, 0.95))
+        _blob(c, 84, 74, 6, 6, (0.90, 0.76, 0.40), 0.9)
+        _rect(c, 0, 0, 100, 5, light)
+        _rect(c, 156, 0, 100, 5, light)
+    elif name == "polo":
+        _rect(c, 0, 0, 256, 13, (0.80, 0.72, 0.98))
+        _rect(c, 122, 13, 13, 44, light)
+        for y in (24, 38, 52):
+            _blob(c, 128, y, 1.8, 1.8, white, 0.9)
+        for x in (56, 190):
+            _rect(c, x, 0, 10, 192, (0.92, 0.90, 1.0))
+            _rect(c, x + (12 if x < 128 else -4), 0, 2, 192, (0.92, 0.76, 0.36))
+        _blob(c, 162, 52, 8, 8, (0.92, 0.76, 0.36), 0.9)
+        _blob(c, 162, 52, 5, 5, base, 0.9)
+        _draw_text(c, "司线", 0, 74, 40, (0.95, 0.94, 1.0))
+        _draw_text(c, "司线", 256, 74, 40, (0.95, 0.94, 1.0))
+    elif name == "vest":
+        _rect(c, 126, 8, 4, 184, dark)
+        for x in (74, 146):
+            for y, h in ((48, 30), (108, 44)):
+                _rect(c, x, y, 36, h, light)
+                _rect(c, x, y + 9, 36, 2, dark)
+        _rect(c, 0, 88, 256, 9, (0.80, 0.72, 0.98))
+        _rect(c, 0, 0, 256, 6, dark)
+        _draw_text(c, "媒体", 0, 70, 40, (0.96, 0.84, 0.46))
+        _draw_text(c, "媒体", 256, 70, 40, (0.96, 0.84, 0.46))
+    else:
+        _rect(c, 0, 0, 256, 10, white)
+        _rect(c, 127, 10, 3, 182, white)
+        for x in (52, 196):
+            _rect(c, x, 0, 8, 192, white)
+        _rect(c, 60, 52, 136, 3, light)
+        _rect(c, 0, 180, 256, 12, dark)
+        for x in (82, 156):
+            _rect(c, x, 138, 20, 2, dark)
+        _draw_text(c, "教练", 0, 78, 42, white)
+        _draw_text(c, "教练", 256, 78, 42, white)
+    return c
+
+
+def _people_texture():
+    global _PEOPLE_TEX
+    if _PEOPLE_TEX is None:
+        img = PNMImage(1024, 512, 3)
+        img.fill(1, 1, 1)
+        for k in range(8):
+            _draw_face(img, k)
+        for name, k in _UNIFORMS.items():
+            img.copySubImage(_uniform(name), (k % 4) * 256, 128 + (k // 4) * 192)
+        _PEOPLE_TEX = tex_from(img, "officials_people")
+    return _PEOPLE_TEX
+
+
+_BLANK = (1.5 * 256 / 1024, 1.0 - (128 + 192 + 96) / 512)
+
+
+def _uniform_uv(name, f, t):
+    """f: 0..1 around the body from the back over +X, t: 0..1 hem to neck."""
+    k = _UNIFORMS[name]
+    return ((k % 4) + 0.004 + 0.992 * f) / 4, 1.0 - (128 + (k // 4) * 192 + 191 - 190 * min(1.0, max(0.0, t))) / 512
+
+
+_VERT = struct.Struct("<6f4B2f").pack
+
+
+@lru_cache(None)
+def _grid_index(rows, m):
+    idx = array.array("H")
+    for a in (i * (m + 1) + j for i in range(rows - 1) for j in range(m)):
+        idx.extend((a, a + 1, a + m + 2, a, a + m + 2, a + m + 1))
+    return idx.tobytes()
+
+
+def _grid(parent, P, color, uv=None, name="skin", soft=None):
+    """Smooth closed-ring surface from rings P[i][j].  color / uv: constant or f(i, j); soft: added to the normals."""
+    rows, m = len(P), len(P[0])
+    out = []
+    flat = None if callable(color) else [int(min(1.0, c) * 255) for c in color]
+    for i in range(rows):
+        lo, hi, ring = P[max(0, i - 1)], P[min(rows - 1, i + 1)], P[i]
+        row = []
+        for j in range(m):
+            n = (ring[(j + 1) % m] - ring[j - 1]).cross(hi[j] - lo[j])
+            if n.lengthSquared() < 1e-14:
+                n = ring[0] - P[i - 1 if i else 1][0]
+            n.normalize()
+            if soft is not None:
+                n += soft
+                n.normalize()
+            row.append((*ring[j], *n))
+        for j in range(m + 1):
+            c = flat or [int(min(1.0, v) * 255) for v in color(i, j)]
+            out.append(_VERT(*row[j % m], *c, *(uv(i, j) if uv else _BLANK)))
+    vdata = GeomVertexData(name, GeomVertexFormat.getV3n3c4t2(), Geom.UHStatic)
+    vdata.uncleanSetNumRows(len(out))
+    vdata.modifyArray(0).modifyHandle().setData(b"".join(out))
+    tris = GeomTriangles(Geom.UHStatic)
+    tris.modifyVertices().modifyHandle().setData(_grid_index(rows, m))
+    geom = Geom(vdata)
+    geom.addPrimitive(tris)
+    node = GeomNode(name)
+    node.addGeom(geom)
+    return parent.attachNewNode(node)
+
+
+def _sweep(parent, path, color, segs=12, name="limb", flat=None):
+    """Tube through path = [(point, radius or (wide, thin)), ...] with rounded ends; flat: direction of the wide axis."""
+    pts = [Vec3(*p) for p, _ in path]
+    rings, prev = [], flat
+    for i, (_, r) in enumerate(path):
+        d = pts[min(i + 1, len(pts) - 1)] - pts[max(i - 1, 0)]
+        d.normalize()
+        u = Vec3(*prev) if prev is not None else Vec3(1, 0, 0)
+        u -= d * u.dot(d)
+        if u.lengthSquared() < 1e-3:
+            u = Vec3(0, 1, 0) - d * d.y
+        u.normalize()
+        prev = u
+        w = d.cross(u)
+        ra, rb = r if isinstance(r, tuple) else (r, r)
+        ring = [pts[i] + u * (ra * math.cos(math.tau * j / segs)) + w * (rb * math.sin(math.tau * j / segs)) for j in range(segs)]
+        if i in (0, len(path) - 1):
+            tip = pts[i] + d * (min(ra, rb) * (0.5 if i else -0.5))
+            cap = [tip + (q - pts[i]) * 0.55 for q in ring]
+            end = [Vec3(tip + d * (min(ra, rb) * (0.12 if i else -0.12)))] * segs
+            rings += [ring, cap, end] if i else [end, cap, ring]
+        else:
+            rings.append(ring)
+    if callable(color):
+        n = len(path) - 1
+        return _grid(parent, rings, lambda i, j: color(min(n, max(0, i - 2))), name=name)
+    return _grid(parent, rings, color, name=name)
+
+
+def _joint(a, b, la, lb, pole):
+    """Elbow / knee position between a and b, bent towards pole; b is pulled in when out of reach."""
+    a, b = Vec3(*a), Vec3(*b)
+    d = b - a
+    ln = min(d.length(), (la + lb) * 0.995)
+    d.normalize()
+    q = Vec3(*pole)
+    q -= d * q.dot(d)
+    q.normalize()
+    x = (la * la - lb * lb + ln * ln) / (2 * ln)
+    return a + d * x + q * math.sqrt(max(0.0, la * la - x * x)), a + d * ln
+
+
+# Skull and neck, chin at z = 0: (z, half width, half depth, centre y)
+_SKULL = [(-0.085, 0.056, 0.056, -0.034), (-0.045, 0.049, 0.052, -0.030), (-0.018, 0.047, 0.057, -0.022),
+          (-0.004, 0.044, 0.062, -0.010), (0.010, 0.051, 0.073, -0.003), (0.032, 0.061, 0.084, -0.002),
+          (0.058, 0.0685, 0.090, -0.003), (0.080, 0.0725, 0.093, -0.004), (0.105, 0.0755, 0.095, -0.006),
+          (0.130, 0.077, 0.097, -0.008), (0.160, 0.076, 0.095, -0.011), (0.188, 0.068, 0.085, -0.013),
+          (0.210, 0.051, 0.064, -0.014), (0.224, 0.028, 0.035, -0.014), (0.229, 0.004, 0.005, -0.014)]
+# Hair rim height: front, front side, side, back side, back; thickness
+_CUTS = {"short": ((0.186, 0.170, 0.106, 0.062, 0.040), 0.010), "part": ((0.180, 0.182, 0.112, 0.070, 0.045), 0.016),
+         "crop": ((0.194, 0.182, 0.124, 0.080, 0.062), 0.005), "bun": ((0.188, 0.172, 0.112, 0.066, 0.046), 0.009),
+         "bob": ((0.182, 0.160, 0.020, 0.000, -0.010), 0.015)}
+
+
+def _skull_at(z):
+    for a, b in zip(_SKULL, _SKULL[1:]):
+        if z <= b[0]:
+            k = max(0.0, (z - a[0]) / (b[0] - a[0]))
+            return [u + (v - u) * k for u, v in zip(a[1:], b[1:])]
+    return _SKULL[-1][1:]
+
+
+def _add_head_details(pivot, skin, hair, headset=False, cap_color=None, cap_backward=False, face=0, cut="short"):
+    """Head with neck, face texture, ears, hair or cap; the pivot sits at the chin (z = 0), facing +Y."""
+    segs = 24
+    P = []
+    for z, rx, ry, cy in _SKULL:
+        ring = []
+        for j in range(segs):
+            a = math.tau * j / segs - math.pi / 2
+            f = abs(j - segs // 2) * 15.0                       # degrees from the face centre line
+            jaw = 1.0 - 0.10 * max(0.0, 1.0 - abs(z - 0.02) / 0.05) * (0.5 + 0.5 * math.cos(2 * a))
+            y = cy + ry * math.sin(a)
+            bridge = max(0.0, 1.0 - abs(z - 0.076) / (0.026 if z < 0.076 else 0.052))
+            y += (0.021 if f == 0 else 0.004 if f == 15 else 0.0) * bridge
+            y -= 0.005 * max(0.0, 1.0 - abs(z - 0.110) / 0.03) * max(0.0, 1.0 - abs(f - 22.0) / 16.0)
+            y += 0.004 * max(0.0, 1.0 - abs(z - 0.036) / 0.02) * max(0.0, 1.0 - f / 25.0)
+            ring.append(Vec3(rx * jaw * math.cos(a), y, z))
+        P.append(ring)
+
+    def uv(i, j):
+        f = j / segs * 4.0 - 2.0
+        g = f * 0.42 if abs(f) <= 1.0 else math.copysign(0.42 + (abs(f) - 1.0) * 0.06, f)
+        return (0.5 + g + face) / 8, 1.0 - (1.0 - min(0.97, max(0.03, (_SKULL[i][0] + 0.010) / 0.25))) / 4
+    _grid(pivot, P, skin, uv, "head", soft=Vec3(0, 0.22, 0.18))
+    for sx in (-1, 1):
+        ear = _ball(pivot, (sx * 0.078, -0.010, 0.095), (0.010, 0.019, 0.030), skin, "ear")
+        ear.setHpr(sx * -18.0, 0.0, sx * 6.0)
+
+    edge, thick = _CUTS["crop" if cap_color is not None else cut]
+    H, C = [], []
+    for i in range(7):
+        ring, k = [], i / 6.0
+        for j in range(segs):
+            a = abs(j / segs * 2.0 - 1.0) * 4.0
+            q = min(3, int(a))
+            s = a - q
+            e = edge[q] + (edge[q + 1] - edge[q]) * s * s * (3 - 2 * s)
+            z = e + (0.2285 - e) * math.sin(k * math.pi / 2)
+            rx, ry, cy = _skull_at(max(z, 0.085) if cut == "bob" else z)
+            if z < 0.05 and cut != "bob":
+                ry += 0.018 * (0.05 - z) / 0.05                 # nape stays outside the neck
+            o = thick * (0.35 + 0.65 * min(1.0, k * 3.0)) * (1.0 + 0.16 * math.sin(j * 2.6 + i * 0.7))
+            b = math.tau * j / segs - math.pi / 2
+            ring.append(Vec3((rx + o) * math.cos(b), cy + (ry + o) * math.sin(b), z + (o * 0.9 if k > 0.6 else 0.0)))
+        H.append(ring)
+    _grid(pivot, H, lambda i, j: tuple(c * (0.80 + 0.26 * ((j * 7 + i) % 3) / 2 + 0.10 * i / 6) for c in hair[:3]) + (1.0,),
+          name="hair")
+    if cut == "bun" and cap_color is None:
+        _ball(pivot, (0.0, -0.118, 0.150), (0.038, 0.034, 0.036), hair, "hair_bun")
 
     if cap_color is not None:
-        dome = M.ellipsoid(0.091, 0.100, 0.068, 14, 6, cap_color, "cap_dome", zmin=0.0)
-        dome.reparentTo(pivot)
-        dome.setPos(0.0, -0.004, 0.138)
-        brim_y = -0.095 if cap_backward else 0.098
-        brim_p = 10.0 if cap_backward else -10.0
-        brim = M.ellipsoid(0.078, 0.064, 0.009, 12, 4, cap_color, "cap_brim")
-        brim.reparentTo(pivot)
-        brim.setPos(0.0, brim_y, 0.145)
-        brim.setP(brim_p)
+        dome = []
+        for z, k in ((0.150, 1.0), (0.172, 1.01), (0.196, 0.97), (0.216, 0.82), (0.232, 0.55), (0.240, 0.22), (0.242, 0.02)):
+            dome.append([Vec3(0.089 * k * math.cos(a), -0.012 + 0.108 * k * math.sin(a), z)
+                         for a in (math.tau * j / segs - math.pi / 2 for j in range(segs))])
+        _grid(pivot, dome, cap_color, name="cap")
+        d = -1.0 if cap_backward else 1.0
+        brim = _ball(pivot, (0.0, d * 0.108 - 0.012, 0.152), (0.070, 0.074, 0.007), cap_color, "cap_brim")
+        brim.setP(-10.0 * d)
+        _ball(pivot, (0.0, -0.012, 0.244), (0.009, 0.009, 0.005), cap_color, "cap_button")
 
     if headset:
-        # Pro tournament comms band + earcup + slim mic boom
-        band_pts = [
-            Vec3(0.092 * math.cos(a), -0.006, 0.105 + 0.112 * math.sin(a))
-            for a in [math.pi * i / 10 for i in range(11)]
-        ]
-        band = M.tube_path(band_pts, 0.007, 6, OBSIDIAN, "hs_band")
-        band.reparentTo(pivot)
+        arc = [(Vec3(0.090 * math.cos(a), -0.008, 0.105 + 0.140 * math.sin(a)), 0.006) for a in (math.pi * i / 12 for i in range(13))]
+        _sweep(pivot, arc, OBSIDIAN, 6, "hs_band")
         for sx in (-1, 1):
-            cup = M.ellipsoid(0.018, 0.028, 0.032, 8, 5, SLATE_DARK, "hs_cup")
-            cup.reparentTo(pivot)
-            cup.setPos(sx * 0.092, -0.006, 0.104)
-            trim = M.ellipsoid(0.010, 0.020, 0.024, 8, 4, SILVER, "hs_trim")
-            trim.reparentTo(pivot)
-            trim.setPos(sx * 0.104, -0.006, 0.104)
-        boom = M.tube_path(
-            [Vec3(-0.092, 0.006, 0.092), Vec3(-0.082, 0.065, 0.072), Vec3(-0.026, 0.105, 0.066)],
-            0.0035,
-            5,
-            OBSIDIAN,
-            "hs_boom",
-        )
-        boom.reparentTo(pivot)
-        tip = M.ellipsoid(0.009, 0.012, 0.009, 6, 4, OBSIDIAN, "hs_tip")
-        tip.reparentTo(pivot)
-        tip.setPos(-0.024, 0.107, 0.066)
+            _ball(pivot, (sx * 0.090, -0.008, 0.098), (0.016, 0.030, 0.034), SLATE_DARK, "hs_cup")
+            _ball(pivot, (sx * 0.102, -0.008, 0.098), (0.009, 0.020, 0.023), SILVER, "hs_trim")
+        _sweep(pivot, [((-0.092, 0.006, 0.082), 0.0035), ((-0.080, 0.070, 0.050), 0.0035), ((-0.030, 0.104, 0.036), 0.0035)],
+               OBSIDIAN, 6, "hs_boom")
+        _ball(pivot, (-0.026, 0.106, 0.036), (0.010, 0.010, 0.008), OBSIDIAN, "hs_tip")
+
+
+def _ball(parent, pos, radii, color, name):
+    """Small ellipsoid."""
+    P = []
+    for i in range(8):
+        b = math.pi * (i / 7.0 - 0.5)
+        k = max(1e-3, math.cos(b))
+        P.append([Vec3(radii[0] * k * math.cos(a), radii[1] * k * math.sin(a), radii[2] * math.sin(b))
+                  for a in (math.tau * j / 12 for j in range(12))])
+    np = _grid(parent, P, color, name=name)
+    np.setPos(*pos)
+    return np
+
+
+def _hand(parent, wrist, aim, skin, side, palm=(0, 0, 1), curl=0.35):
+    """Mitten hand with thumb from the wrist along aim; palm: normal of the hand back, curl bends the fingers."""
+    w, d, up = Vec3(*wrist), Vec3(*aim), Vec3(*palm)
+    d.normalize()
+    up -= d * up.dot(d)
+    up.normalize()
+    across = d.cross(up)
+    f = d - up * curl
+    f.normalize()
+    k = w + d * 0.075
+    _sweep(parent, [(w - d * 0.01, (0.025, 0.021)), (w + d * 0.030, (0.036, 0.018)), (k, (0.041, 0.016)),
+                    (k + f * 0.035, (0.039, 0.013)), (k + f * 0.070, (0.031, 0.010))], skin, 12, "hand", flat=across)
+    t = across * (side if up.z >= 0 else -side)
+    b = w + d * 0.025 - t * 0.026
+    _sweep(parent, [(b, 0.012), (b + d * 0.030 - t * 0.014 - up * 0.010, 0.011), (b + d * 0.056 - t * 0.012 - up * 0.018, 0.008)],
+           skin, 8, "thumb")
+
+
+# Torso along the spine, hem to neck: (t, half width, half depth, forward bulge)
+_BODY = [(-0.10, 0.168, 0.124, 0.000), (0.00, 0.172, 0.124, 0.000), (0.16, 0.164, 0.120, 0.006), (0.34, 0.153, 0.112, 0.010),
+         (0.52, 0.163, 0.118, 0.014), (0.68, 0.180, 0.120, 0.012), (0.80, 0.187, 0.106, 0.004), (0.875, 0.170, 0.088, -0.004),
+         (0.925, 0.128, 0.074, -0.006), (0.965, 0.084, 0.066, -0.002), (1.00, 0.064, 0.062, 0.002)]
+
+
+def _add_person(parent, hip, neck, hands, feet, skin, hair, top, sleeve, pants=SLACKS, short=False, slim=1.0, face=0,
+                head=(0.0, 0.0), aims=None, elbows=None, palms=None, knees=(0.35, 1.0, 0.6), cuff=False, head_node=None,
+                thigh=0.40, **look):
+    """Clothed figure posed by its end points.
+
+    hip, neck: (y, z) of the pelvis centre and the neck base; hands / feet: right (+X) and left targets (wrists, soles);
+    head: heading, pitch; look goes to _add_head_details.  head_node: separate parent for the head (umpire)."""
+    body = parent.attachNewNode("person")
+    body.setTexture(_people_texture())
+    h, n = Vec3(0, *hip), Vec3(0, *neck)
+    ax = n - h
+    ln = ax.length()
+    ax.normalize()
+    fwd = Vec3(1, 0, 0).cross(ax) * -1.0
+    segs = 24
+
+    def spine(t):                                               # slight S curve: chest forward of the straight line
+        return h + ax * (t * ln) - fwd * (0.022 * math.sin(math.pi * min(1.0, max(0.0, t * 1.15))))
+    P = []
+    for t, rx, ry, bulge in _BODY:
+        c = spine(t) + fwd * bulge
+        ring = []
+        for j in range(segs):
+            a = math.tau * j / segs - math.pi / 2
+            ca, sa = math.cos(a), math.sin(a)
+            ring.append(c + Vec3(1, 0, 0) * (rx * slim * math.copysign(abs(ca) ** 0.86, ca)) + fwd * (ry * math.copysign(abs(sa) ** 0.86, sa)))
+        P.append(ring)
+    _grid(body, P, (1, 1, 1, 1), lambda i, j: _uniform_uv(top, j / segs, (_BODY[i][0] + 0.10) / 1.10), "torso")
+
+    aims = aims or ((-0.2, 1.0, -0.3), (0.2, 1.0, -0.3))
+    elbows = elbows or ((1.0, -0.7, -0.8), (-1.0, -0.7, -0.8))
+    palms = palms or ((0, 0, 1), (0, 0, 1))
+    for k, s in enumerate((1, -1)):
+        sh = spine(0.835) + Vec3(s * 0.158 * slim, 0, 0)
+        wrist = Vec3(*hands[k])
+        el, wr = _joint(sh, wrist, 0.275, 0.255, elbows[k])
+        fore = wr - el
+        ma, up = sh + (el - sh) * 0.50, el - sh
+        if short:
+            c = sh + up * 0.62
+            _sweep(body, [(sh, 0.060), (sh + up * 0.18, 0.061), (ma, 0.057), (c, 0.056)], sleeve, 14, "sleeve")
+            _sweep(body, [(sh + up * 0.45, 0.044), (sh + up * 0.72, 0.043), (el - up * 0.10, 0.038), (el + fore * 0.04, 0.038),
+                          (el + fore * 0.28, 0.040), (el + fore * 0.62, 0.032), (wr, 0.025)], skin, 14, "forearm")
+        else:
+            _sweep(body, [(sh, 0.060), (sh + up * 0.18, 0.062), (ma, 0.056), (el - up * 0.14, 0.049), (el, 0.047),
+                          (el + fore * 0.16, 0.047), (el + fore * 0.55, 0.041), (wr - fore * 0.06, 0.036)], sleeve, 14, "sleeve")
+            if cuff:
+                _sweep(body, [(wr - fore * 0.12, 0.033), (wr, 0.032)], WHITE_CRISP, 12, "cuff")
+        _hand(body, wr, aims[k], skin, s, palms[k])
+
+        # trousers: thigh, knee, calf, hem
+        hp = h + Vec3(s * 0.088 * slim, 0, -0.005)
+        ank = Vec3(*feet[k]) + Vec3(0, -0.045, 0.095)
+        kn, ank = _joint(hp, ank, thigh, 0.43, (s * knees[0], knees[1], knees[2]))
+        th, shn = kn - hp, ank - kn
+        _sweep(body, [(hp, 0.090), (hp + th * 0.35, 0.084), (hp + th * 0.72, 0.069), (kn - th * 0.10, 0.060), (kn, 0.058),
+                      (kn + shn * 0.12, 0.057), (kn + shn * 0.36, 0.059), (kn + shn * 0.72, 0.048), (ank, 0.046)],
+               pants, 14, "leg")
+        _add_shoe(body, Vec3(ank.x, ank.y + 0.045, feet[k][2]), SHOE_DARK if pants != CHINOS else (0.80, 0.80, 0.82, 1.0),
+                  length=0.26, width=0.092, height=0.085, gloss=None)
+    hd = head_node if head_node is not None else body.attachNewNode("head")
+    if head_node is None:
+        hd.setPos(n + ax * 0.012 + Vec3(0, 0.026, 0.008))
+        hd.setHpr(head[0], head[1], 0.0)
+    else:
+        hd.setTexture(_people_texture())
+    _add_head_details(hd, skin, hair, face=face, **look)
+    return body
 
 
 def _add_shoe(parent, pos, color=SHOE_DARK, length=0.22, width=0.085, height=0.065, gloss=SATIN):
-    """Sculpted shoe centered horizontally at pos with sole on pos.z."""
-    np = M.loft(
-        [
-            (0.0, width * 0.48, length * 0.48, 0.0, 0.0),
-            (height * 0.28, width * 0.50, length * 0.50, 0.0, 0.004),
-            (height * 0.65, width * 0.44, length * 0.43, 0.0, -0.012),
-            (height, width * 0.34, length * 0.28, 0.0, -0.035),
-        ],
-        segs=12,
-        color=color,
-        name="shoe",
-        power=2.5,
-    )
-    np.reparentTo(parent)
-    np.setPos(pos)
-    if gloss is not None:
-        S.glossy(np, gloss[0], gloss[1])
-    return np
+    """Shoe with a pale sole, centred at pos, resting on pos.z."""
+    grp = parent.attachNewNode("shoe")
+    grp.setPos(pos)
+    w, ln = width * 0.5, length * 0.5
+    sole = ((0.0, 0.97, 0.97, 0.0), (0.20, 1.02, 1.02, 0.0))
+    upper = ((0.20, 0.97, 0.97, 0.0), (0.46, 0.95, 0.93, -0.03), (0.74, 0.84, 0.70, -0.24), (1.0, 0.72, 0.44, -0.46), (0.98, 0.2, 0.1, -0.46))
+    for rows, col in ((sole, (0.55, 0.55, 0.58, 1.0)), (upper, color)):
+        P = [[Vec3(w * rx * math.copysign(abs(math.cos(a)) ** 0.8, math.cos(a)),
+                   ln * (cy + ry * math.copysign(abs(math.sin(a)) ** 0.8, math.sin(a))), height * z)
+              for a in (math.tau * j / 14 for j in range(14))] for z, rx, ry, cy in rows]
+        np = _grid(grp, P, col, name="shoe")
+        if gloss is not None:
+            S.glossy(np, *gloss)
+    return grp
 
 
 # ------------------------------------------------------------------ 1. Umpire High-Chair & Umpire
@@ -474,138 +781,18 @@ def _build_umpire_station(static_root, anim_root, font=None):
     mic_foam.setPos(-0.072, 0.292, 2.012)
     mic_foam.setH(28.0)
 
-    # ---------------- Detailed Seated Umpire ----------------
-    ump = u.attachNewNode("umpire_body")
-
-    # Pelvis / seated hips
-    hips = M.ellipsoid(0.175, 0.135, 0.095, 14, 7, SLACKS, "u_hips")
-    hips.reparentTo(ump)
-    hips.setPos(0.0, -0.04, 1.545)
-
-    # Tailored dark navy tournament blazer torso
-    torso = M.loft(
-        [
-            (1.52, 0.165, 0.118, 0.0, -0.045),
-            (1.66, 0.158, 0.112, 0.0, -0.045),
-            (1.82, 0.188, 0.122, 0.0, -0.040),
-            (1.94, 0.205, 0.112, 0.0, -0.038),
-            (1.99, 0.135, 0.084, 0.0, -0.035),
-            (2.02, 0.068, 0.062, 0.0, -0.032),
-        ],
-        segs=18,
-        color=NAVY_BLAZER,
-        name="u_blazer",
-        power=2.4,
-    )
-    torso.reparentTo(ump)
-    S.glossy(torso, *MATTE)
-
-    # Crisp white collared shirt V-front & folded collar
-    shirt_v = M.loft(
-        [
-            (1.76, 0.015, 0.014, 0.0, 0.078),
-            (1.88, 0.048, 0.022, 0.0, 0.078),
-            (1.97, 0.064, 0.026, 0.0, 0.064),
-            (2.015, 0.056, 0.046, 0.0, -0.015),
-        ],
-        segs=12,
-        color=WHITE_CRISP,
-        name="u_shirt",
-    )
-    shirt_v.reparentTo(ump)
-    # Collar points
-    for sx in (-1, 1):
-        col_pt = M.box(0.044, 0.016, 0.034, WHITE_CRISP, "u_collar")
-        col_pt.reparentTo(ump)
-        col_pt.setPos(sx * 0.036, 0.056, 1.985)
-        col_pt.setHpr(sx * -26.0, 14.0, sx * 18.0)
-
-    # Lavender & gold tournament tie
-    tie_knot = M.ellipsoid(0.016, 0.014, 0.016, 8, 5, GOLD, "u_tieknot")
-    tie_knot.reparentTo(ump)
-    tie_knot.setPos(0.0, 0.088, 1.972)
-    tie_blade = M.loft(
-        [
-            (1.74, 0.008, 0.007, 0.0, 0.085),
-            (1.78, 0.022, 0.008, 0.0, 0.088),
-            (1.96, 0.013, 0.008, 0.0, 0.090),
-        ],
-        segs=8,
-        color=LAVENDER,
-        name="u_tie",
-    )
-    tie_blade.reparentTo(ump)
-    tie_bar = M.box(0.032, 0.006, 0.008, GOLD, "u_tiebar")
-    tie_bar.reparentTo(ump)
-    tie_bar.setPos(0.0, 0.096, 1.855)
-    S.glossy(tie_bar, *METAL)
-
-    # Blazer lapels & twin gold buttons + pocket square
-    for sx in (-1, 1):
-        lapel = M.box(0.036, 0.016, 0.21, NAVY_LAPEL, "u_lapel")
-        lapel.reparentTo(ump)
-        lapel.setPos(sx * 0.058, 0.082, 1.875)
-        lapel.setHpr(sx * -16.0, 6.0, sx * -14.0)
-    for bz in (1.71, 1.63):
-        btn = M.ellipsoid(0.009, 0.006, 0.009, 8, 4, GOLD, "u_btn")
-        btn.reparentTo(ump)
-        btn.setPos(0.0, 0.082, bz)
-        S.glossy(btn, *METAL)
-    psq = M.box(0.036, 0.008, 0.014, LAVENDER, "u_psq")
-    psq.reparentTo(ump)
-    psq.setPos(-0.105, 0.088, 1.865)
-    psq.setH(18.0)
-
-    # Legs (thighs, shins, socks, dress shoes resting on footrest at y = +0.355)
-    for sx in (-1, 1):
-        hip_p = (sx * 0.105, -0.02, 1.555)
-        knee_p = (sx * 0.115, 0.265, 1.525)
-        ankle_p = (sx * 0.115, 0.330, 1.065)
-        _limb(ump, hip_p, knee_p, 0.072, 0.058, SLACKS, 12, "u_thigh")
-        _limb(ump, knee_p, ankle_p, 0.056, 0.042, SLACKS, 12, "u_shin")
-        _add_shoe(ump, (sx * 0.115, 0.345, 1.012), SHOE_DARK, length=0.14, width=0.078, height=0.056)
-
-    # Sculpted arms resting naturally on left armrest & poised by scoring tablet
-    skin_u = SKINS[0]
-    # Left arm (-X): resting on left armrest
-    l_sh = (-0.205, -0.035, 1.925)
-    l_el = (-0.285, 0.020, 1.755)
-    l_wr = (-0.280, 0.205, 1.760)
-    _limb(ump, l_sh, l_el, 0.056, 0.046, NAVY_BLAZER, 10, "u_l_ua")
-    _limb(ump, l_el, l_wr, 0.045, 0.038, NAVY_BLAZER, 10, "u_l_fa")
-    cuff_l = M.ellipsoid(0.038, 0.016, 0.038, 8, 5, WHITE_CRISP, "u_l_cuff")
-    cuff_l.reparentTo(ump)
-    cuff_l.setPos(-0.280, 0.215, 1.760)
-    hand_l = M.ellipsoid(0.032, 0.048, 0.024, 10, 6, skin_u, "u_l_hand")
-    hand_l.reparentTo(ump)
-    hand_l.setPos(-0.275, 0.252, 1.755)
-
-    # Right arm (+X): forearm angled inward toward the scoring tablet
-    r_sh = (0.205, -0.035, 1.925)
-    r_el = (0.280, 0.035, 1.755)
-    r_wr = (0.220, 0.220, 1.790)
-    _limb(ump, r_sh, r_el, 0.056, 0.046, NAVY_BLAZER, 10, "u_r_ua")
-    _limb(ump, r_el, r_wr, 0.045, 0.038, NAVY_BLAZER, 10, "u_r_fa")
-    cuff_r = M.ellipsoid(0.038, 0.016, 0.038, 8, 5, WHITE_CRISP, "u_r_cuff")
-    cuff_r.reparentTo(ump)
-    cuff_r.setPos(0.216, 0.230, 1.792)
-    hand_r = M.ellipsoid(0.030, 0.046, 0.024, 10, 6, skin_u, "u_r_hand")
-    hand_r.reparentTo(ump)
-    hand_r.setPos(0.200, 0.262, 1.800)
-    hand_r.setH(22.0)
-
-    # Neck (static)
-    _cyl_between(ump, (0.0, -0.028, 1.99), (0.0, -0.020, 2.06), 0.044, skin_u, 10, "u_neck")
-
-    # Dedicated animated head pivot (flattened internally to 1 GeomNode, still freely animated)
+    # ---------------- Seated umpire: blazer, shirt and tie, headset ----------------
     umpire_pivot = anim_root.attachNewNode("umpire_head_pivot")
     umpire_pivot.setPos(4.55, 0.0, 0.0)
     umpire_pivot.setH(90.0)
     umpire_head = umpire_pivot.attachNewNode("umpire_head")
-    _add_head_details(umpire_head, skin_u, HAIRS[5], headset=True)
+    _add_person(u, hip=(-0.075, 1.595), neck=(-0.045, 2.115), hands=((0.205, 0.140, 1.765), (-0.285, 0.180, 1.775)),
+                feet=((0.115, 0.335, 1.013), (-0.115, 0.335, 1.013)), skin=SKINS[0], hair=HAIRS[5], top="blazer",
+                sleeve=NAVY_BLAZER, face=7, cut="part", headset=True, cuff=True, thigh=0.375, head_node=umpire_head,
+                aims=((-0.12, 1.0, 0.55), (0.1, 1.0, -0.12)), knees=(0.2, 1.0, 0.7))
     S.glossy(umpire_head, *MATTE)
     umpire_head.flattenStrong()
-    umpire_head.setPos(0.0, -0.015, 2.045)
+    umpire_head.setPos(0.0, -0.016, 2.136)
     return umpire_head
 
 
@@ -656,60 +843,17 @@ def _build_service_judge(static_root, anim_root):
     btrim.reparentTo(chair)
     btrim.setPos(0.0, -0.268, 0.88)
 
-    # Seated uniformed service judge (matching dark navy blazer, headset & clipboard)
+    # Seated service judge: same blazer, clipboard on the lap
     body = sj.attachNewNode("sj_body")
-    skin_sj = SKINS[1]
-    hips = M.ellipsoid(0.165, 0.13, 0.09, 12, 6, SLACKS, "sj_hips")
-    hips.reparentTo(body)
-    hips.setPos(0.0, -0.04, 0.58)
-    torso = M.loft(
-        [
-            (0.56, 0.155, 0.112, 0.0, -0.045),
-            (0.72, 0.150, 0.108, 0.0, -0.040),
-            (0.88, 0.180, 0.116, 0.0, -0.030),
-            (0.98, 0.192, 0.105, 0.0, -0.025),
-            (1.04, 0.064, 0.058, 0.0, -0.018),
-        ],
-        segs=16,
-        color=NAVY_BLAZER,
-        name="sj_blazer",
-        power=2.4,
-    )
-    torso.reparentTo(body)
-    shirt = M.loft(
-        [
-            (0.80, 0.014, 0.014, 0.0, 0.082),
-            (0.92, 0.045, 0.020, 0.0, 0.078),
-            (1.01, 0.052, 0.032, 0.0, 0.040),
-        ],
-        segs=10,
-        color=WHITE_CRISP,
-        name="sj_shirt",
-    )
-    shirt.reparentTo(body)
-    tie = M.box(0.026, 0.012, 0.17, LAVENDER, "sj_tie")
-    tie.reparentTo(body)
-    tie.setPos(0.0, 0.088, 0.895)
-
-    for sx in (-1, 1):
-        _limb(body, (sx * 0.10, -0.02, 0.59), (sx * 0.11, 0.25, 0.54), 0.068, 0.054, SLACKS, 10, "sj_th")
-        _limb(body, (sx * 0.11, 0.25, 0.54), (sx * 0.11, 0.27, 0.08), 0.052, 0.038, SLACKS, 10, "sj_sh")
-        _add_shoe(body, (sx * 0.11, 0.305, 0.0), SHOE_DARK, length=0.16, width=0.076, height=0.054)
-
-    # Arms holding dark tournament clipboard
-    _limb(body, (-0.195, -0.02, 0.96), (-0.23, 0.07, 0.78), 0.052, 0.042, NAVY_BLAZER, 10, "sj_lua")
-    _limb(body, (-0.23, 0.07, 0.78), (-0.10, 0.24, 0.76), 0.042, 0.034, NAVY_BLAZER, 10, "sj_lfa")
-    _limb(body, (0.195, -0.02, 0.96), (0.23, 0.06, 0.78), 0.052, 0.042, NAVY_BLAZER, 10, "sj_rua")
-    _limb(body, (0.23, 0.06, 0.78), (0.09, 0.23, 0.77), 0.042, 0.034, NAVY_BLAZER, 10, "sj_rfa")
-    for hx in (-0.09, 0.08):
-        h = M.ellipsoid(0.028, 0.038, 0.022, 8, 5, skin_sj, "sj_hand")
-        h.reparentTo(body)
-        h.setPos(hx, 0.255, 0.765)
+    _add_person(body, hip=(-0.065, 0.635), neck=(-0.010, 1.150), hands=((0.125, 0.185, 0.800), (-0.125, 0.185, 0.790)),
+                feet=((0.120, 0.295, 0.0), (-0.120, 0.270, 0.0)), skin=SKINS[1], hair=HAIRS[1], top="blazer",
+                sleeve=NAVY_BLAZER, face=6, cut="bun", slim=0.92, headset=True, cuff=True, thigh=0.375, head=(-3.0, -6.0),
+                aims=((-0.35, 1.0, -0.1), (0.35, 1.0, -0.1)), knees=(0.15, 1.0, 0.7))
 
     # Clipboard with white form sheet & silver clip
     cb = body.attachNewNode("sj_clipboard")
-    cb.setPos(0.0, 0.255, 0.785)
-    cb.setP(-36.0)
+    cb.setPos(0.0, 0.265, 0.835)
+    cb.setP(20.0)
     board = M.box(0.22, 0.29, 0.012, OBSIDIAN, "cb_board")
     board.reparentTo(cb)
     paper = M.box(0.185, 0.245, 0.005, WHITE_CRISP, "cb_paper")
@@ -718,12 +862,6 @@ def _build_service_judge(static_root, anim_root):
     clip = M.box(0.075, 0.028, 0.014, SILVER, "cb_clip")
     clip.reparentTo(cb)
     clip.setPos(0.0, 0.125, 0.012)
-
-    _cyl_between(body, (0.0, -0.015, 1.02), (0.0, -0.008, 1.085), 0.042, skin_sj, 10, "sj_neck")
-    sj_head = body.attachNewNode("sj_head")
-    sj_head.setPos(0.0, -0.005, 1.075)
-    sj_head.setP(-4.0)
-    _add_head_details(sj_head, skin_sj, HAIRS[1], headset=True)
 
     # ---------------- Iconic 1.15m Fixed-Height Service Gauge ----------------
     # Placed at x = -4.15, y = 0.45 with weighted base extending slightly toward -X
@@ -803,8 +941,8 @@ def _build_service_judge(static_root, anim_root):
 def _add_line_judge(parent, pos, heading, idx):
     """Build one compact folding tournament chair + attentive seated line judge.
 
-    Local footprint stays within y in [-0.30, +0.31], x in [-0.25, +0.25] so
-    baseline judges at y=+-8.45 stay strictly outside |y| >= 8.14 (> 8.10).
+    Local footprint stays within y in [-0.30, +0.40], x in [-0.25, +0.25] so
+    baseline judges at y=+-8.56 stay strictly outside |y| >= 8.16 (> 8.10).
     """
     lj = parent.attachNewNode(f"line_judge_{idx}")
     lj.setPos(pos)
@@ -830,76 +968,28 @@ def _add_line_judge(parent, pos, heading, idx):
     bbar.reparentTo(lj)
     bbar.setPos(0.0, -0.268, 0.815)
 
-    # Seated Line Judge leaning attentively forward toward the court lines!
-    skin = SKINS[idx % len(SKINS)]
-    hair = HAIRS[idx % len(HAIRS)]
-    has_cap = idx in (1, 4)
-
-    hips = M.ellipsoid(0.155, 0.120, 0.085, 10, 6, SLACKS, "lj_hips")
-    hips.reparentTo(lj)
-    hips.setPos(0.0, -0.05, 0.505)
-
-    # Torso leaning forward (~14 deg) in dark navy/plum tournament polo
-    torso = M.loft(
-        [
-            (0.49, 0.148, 0.105, 0.0, -0.050),
-            (0.65, 0.146, 0.102, 0.0, -0.015),
-            (0.80, 0.172, 0.110, 0.0, 0.024),
-            (0.90, 0.184, 0.100, 0.0, 0.048),
-            (0.95, 0.062, 0.056, 0.0, 0.062),
-        ],
-        segs=14,
-        color=PLUM_POLO,
-        name="lj_polo",
-        power=2.4,
-    )
-    torso.reparentTo(lj)
-    # Crisp polo collar & lavender shoulder stripe
-    collar = M.loft(
-        [(0.915, 0.068, 0.062, 0.0, 0.056), (0.955, 0.064, 0.058, 0.0, 0.062)],
-        segs=10,
-        color=LAVENDER,
-        name="lj_collar",
-    )
-    collar.reparentTo(lj)
-
-    # Legs + shoes (front toe stays at y <= +0.305)
-    for sx in (-1, 1):
-        hip_p = (sx * 0.095, -0.03, 0.515)
-        knee_p = (sx * 0.112, 0.215, 0.485)
-        ankle_p = (sx * 0.112, 0.220, 0.065)
-        _limb(lj, hip_p, knee_p, 0.064, 0.052, SLACKS, 8, "lj_th")
-        _limb(lj, knee_p, ankle_p, 0.048, 0.036, SLACKS, 8, "lj_sh")
-        _add_shoe(lj, (sx * 0.112, 0.235, 0.0), SHOE_DARK, length=0.14, width=0.072, height=0.050, gloss=None)
-
-        # Arms leaning forward with hands resting attentively on knees!
-        sh_p = (sx * 0.182, 0.045, 0.875)
-        el_p = (sx * 0.195, 0.145, 0.675)
-        wr_p = (sx * 0.125, 0.215, 0.545)
-        _limb(lj, sh_p, el_p, 0.048, 0.040, PLUM_POLO, 8, "lj_ua")
-        _limb(lj, el_p, wr_p, 0.038, 0.030, skin, 8, "lj_fa")
-        hand = M.ellipsoid(0.026, 0.036, 0.020, 8, 5, skin, "lj_hand")
-        hand.reparentTo(lj)
-        hand.setPos(sx * 0.118, 0.225, 0.535)
-
-    # Neck & head leaning forward watching the line
-    _cyl_between(lj, (0.0, 0.062, 0.94), (0.0, 0.078, 1.00), 0.040, skin, 8, "lj_neck")
-    hnode = lj.attachNewNode("lj_head")
-    hnode.setPos(0.0, 0.080, 0.990)
-    hnode.setHpr(((idx % 3) - 1) * 4.0, -10.0, 0.0)
-    _add_head_details(hnode, skin, hair, headset=False, cap_color=(VIOLET_DEEP if has_cap else None))
+    # Leaning forward, hands on the knees, eyes on the line
+    female = idx in (1, 3, 5)
+    hx = 0.142
+    _add_person(lj, hip=(-0.085, 0.560), neck=(0.075, 1.045), hands=((hx, 0.205, 0.640), (-hx, 0.205, 0.640)),
+                feet=((0.135, 0.235, 0.0), (-0.135, 0.255, 0.0)), skin=SKINS[idx % len(SKINS)], hair=HAIRS[idx % len(HAIRS)],
+                top="polo", sleeve=PLUM_POLO, short=True, slim=0.92 if female else 1.0, thigh=0.375,
+                face=(0, 4, 2, 6, 1, 4)[idx], cut=("short", "bun", "part", "bob", "short", "bun")[idx],
+                head=(((idx % 3) - 1) * 9.0, -7.0), cap_color=PLUM_POLO if idx in (1, 4) else None,
+                aims=((-0.05, 1.0, -0.42), (0.05, 1.0, -0.42)), elbows=((1.0, -0.5, 0.2), (-1.0, -0.5, 0.2)),
+                knees=(0.18, 1.0, 0.7))
 
 
 def _build_line_judges(root):
     """Build 6 line judges grouped and flattened per court side for crisp FPS."""
     specs = {
         "north": [
-            ((-2.55, 8.45, 0.0), 180.0, 0),
-            ((2.55, 8.45, 0.0), 180.0, 1),
+            ((-2.55, 8.56, 0.0), 180.0, 0),
+            ((2.55, 8.56, 0.0), 180.0, 1),
         ],
         "south": [
-            ((-2.55, -8.45, 0.0), 0.0, 2),
-            ((2.55, -8.45, 0.0), 0.0, 3),
+            ((-2.55, -8.56, 0.0), 0.0, 2),
+            ((2.55, -8.56, 0.0), 0.0, 3),
         ],
         "west": [
             ((-4.95, 4.40, 0.0), -90.0, 4),
@@ -1005,6 +1095,27 @@ def _build_gear_basket(parent, pos, idx):
         sp.reparentTo(b)
         sp.setPos(bpos[0], bpos[1], bpos[2] + 0.262)
 
+    # Towel draped over the court-side rim, six-pack of water beside the box
+    drape = _sweep(b, [((-0.10, 0.10, 0.375), (0.085, 0.012)), ((-0.10, 0.190, 0.372), (0.088, 0.011)),
+                       ((-0.10, 0.232, 0.340), (0.088, 0.011)), ((-0.10, 0.236, 0.240), (0.090, 0.010)),
+                       ((-0.10, 0.232, 0.130), (0.092, 0.011))], (0.95, 0.94, 0.98, 1.0), 10, "gb_drape", flat=(1, 0, 0))
+    for z in (0.150, 0.172):
+        band = M.box(0.184, 0.026, 0.009, VIOLET_MID, "gb_dband")
+        band.reparentTo(b)
+        band.setPos(-0.10, 0.233, z)
+    drape.setX(0.0)
+    for k in range(6):
+        bx, by = 0.37 + 0.075 * (k % 2), -0.085 + 0.075 * (k // 2)
+        water = M.loft([(0.0, 0.031, 0.031), (0.012, 0.034, 0.034), (0.135, 0.034, 0.034), (0.170, 0.026, 0.026), (0.190, 0.013, 0.013),
+                        (0.200, 0.013, 0.013)], segs=10, color=(0.70, 0.84, 0.94, 1.0), name="gb_water")
+        water.reparentTo(b)
+        water.setPos(bx, by, 0.0)
+        S.glossy(water, *SATIN)
+        for z, r, h, col in ((0.060, 0.0348, 0.050, LAVENDER if idx else (0.86, 0.30, 0.34, 1.0)), (0.198, 0.015, 0.016, WHITE_CRISP)):
+            part = M.cylinder(r, h, 10, col, "gb_wlabel")
+            part.reparentTo(b)
+            part.setPos(bx, by, z)
+
     # Spare racket bag sleeve & racket handle peeking diagonally out of the back-left corner
     bag = b.attachNewNode("gb_racketbag")
     bag.setPos(-0.18, -0.09, 0.24)
@@ -1081,8 +1192,20 @@ def _build_shuttle_dispenser(parent):
     cork.setZ(0.318)
 
 
+_CROSSED = dict(neck=(-0.045, 1.095), hands=((-0.060, 0.150, 0.830), (0.055, 0.130, 0.785)), aims=((-1.0, 0.05, 0.10), (1.0, 0.10, 0.05)),
+                palms=((0, 1, 0.2), (0, 1, 0.2)), elbows=((1.0, 0.1, -0.8), (-1.0, 0.1, -0.8)))
+_LEANING = dict(neck=(0.130, 1.050), hands=((0.045, 0.330, 0.720), (-0.045, 0.325, 0.715)), aims=((-0.5, 1.0, -0.3), (0.5, 1.0, -0.3)),
+                elbows=((1.0, 0.0, -0.8), (-1.0, 0.0, -0.8)))
+_COACHES = {
+    0: dict(pose=_LEANING, skin=SKINS[1], hair=HAIRS[0], top="red", sleeve=TRACK_RED, face=1, cut="crop", head=(0.0, 4.0)),
+    1: dict(pose=_CROSSED, skin=SKINS[3], hair=HAIRS[1], top="red", sleeve=TRACK_RED, face=4, cut="bob", slim=0.92, head=(6.0, 0.0)),
+    2: dict(pose=_CROSSED, skin=SKINS[5], hair=HAIRS[5], top="blue", sleeve=TRACK_BLUE, face=2, cut="part", head=(-4.0, 0.0)),
+    3: dict(pose=_LEANING, skin=SKINS[4], hair=HAIRS[4], top="blue", sleeve=TRACK_BLUE, face=0, cut="short", head=(0.0, 4.0)),
+}
+
+
 def _build_coach_chair(parent, pos, target_xy, idx):
-    """Sleek dark-obsidian & deep-violet tournament coach chair tucked behind baseline corners."""
+    """Sleek dark-obsidian & deep-violet tournament coach chair with its coach, tucked behind a baseline corner."""
     c = parent.attachNewNode(f"coach_chair_{idx}")
     c.setPos(pos)
     c.setH(_heading_toward((pos[0], pos[1]), target_xy))
@@ -1124,6 +1247,12 @@ def _build_coach_chair(parent, pos, target_xy, idx):
     trim.reparentTo(c)
     trim.setPos(0.0, -0.265, 0.82)
     S.glossy(trim, *METAL)
+
+    # Coaches in team track tops: red camp behind the player's court, blue behind the opponent's
+    if idx in _COACHES:
+        kw = dict(_COACHES[idx])
+        pose = kw.pop("pose")
+        _add_person(c, hip=(-0.080, 0.575), feet=((0.150, 0.330, 0.0), (-0.140, 0.270, 0.0)), knees=(0.30, 1.0, 0.7), **pose, **kw)
 
     # Subtle folded white towel draped over the top-right backrest on alternating chairs
     if idx % 2 == 0:
@@ -1283,53 +1412,13 @@ def _build_tripod_broadcast_camera(static_root, anim_root, tally_lights):
         grip.setPos(sx * 0.21, -0.40, -0.16)
         grip.setQuat(_quat_from_z(Vec3(sx * 0.08, -0.22, -0.04)))
 
-    # ---------------- Standing Cameraman in dark broadcast vest ----------------
+    # ---------------- Standing camera operator, hands on the pan bars ----------------
     cm = static.attachNewNode("cameraman")
-    cm.setPos(0.0, -0.60, 0.0)
-    skin_cm = SKINS[2]
-
-    # Athletic stance legs
-    for sx in (-1, 1):
-        _limb(cm, (sx * 0.11, 0.0, 0.90), (sx * 0.13, 0.05, 0.48), 0.072, 0.056, SLACKS, 10, "cm_th")
-        _limb(cm, (sx * 0.13, 0.05, 0.48), (sx * 0.14, -0.02, 0.07), 0.054, 0.040, SLACKS, 10, "cm_sh")
-        _add_shoe(cm, (sx * 0.14, 0.02, 0.0), SHOE_DARK, length=0.20, width=0.084, height=0.056)
-
-    # Torso in dark broadcast utility vest over charcoal tee
-    torso = M.loft(
-        [
-            (0.88, 0.165, 0.115, 0.0, 0.0),
-            (1.06, 0.160, 0.112, 0.0, 0.02),
-            (1.26, 0.192, 0.120, 0.0, 0.045),
-            (1.38, 0.205, 0.110, 0.0, 0.060),
-            (1.44, 0.066, 0.060, 0.0, 0.072),
-        ],
-        segs=16,
-        color=VEST_DARK,
-        name="cm_vest",
-        power=2.4,
-    )
-    torso.reparentTo(cm)
-    # Broadcast credential lanyard & back "TV" accent stripe
-    stripe_bk = M.box(0.24, 0.012, 0.026, LAVENDER, "cm_bacc")
-    stripe_bk.reparentTo(cm)
-    stripe_bk.setPos(0.0, -0.082, 1.28)
-    badge = M.box(0.055, 0.008, 0.075, GOLD_SOFT, "cm_badge")
-    badge.reparentTo(cm)
-    badge.setPos(0.075, 0.155, 1.18)
-
-    # Arms gripping the tripod pan-bars
-    for sx in (-1, 1):
-        _limb(cm, (sx * 0.20, 0.055, 1.35), (sx * 0.24, 0.16, 1.18), 0.052, 0.042, SLATE_DARK, 8, "cm_ua")
-        _limb(cm, (sx * 0.24, 0.16, 1.18), (sx * 0.21, 0.22, 1.32), 0.040, 0.032, skin_cm, 8, "cm_fa")
-        hand = M.ellipsoid(0.028, 0.034, 0.024, 8, 5, skin_cm, "cm_hand")
-        hand.reparentTo(cm)
-        hand.setPos(sx * 0.21, 0.23, 1.33)
-
-    _cyl_between(cm, (0.0, 0.072, 1.43), (0.0, 0.085, 1.50), 0.042, skin_cm, 8, "cm_neck")
-    cm_head = cm.attachNewNode("cm_head")
-    cm_head.setPos(0.0, 0.090, 1.49)
-    cm_head.setP(-6.0)
-    _add_head_details(cm_head, skin_cm, HAIRS[0], headset=True, cap_color=OBSIDIAN, cap_backward=True)
+    cm.setPos(0.0, -0.62, 0.0)
+    _add_person(cm, hip=(-0.020, 0.940), neck=(0.050, 1.482), hands=((0.215, 0.160, 1.335), (-0.215, 0.160, 1.335)),
+                feet=((0.150, 0.080, 0.0), (-0.150, -0.050, 0.0)), skin=SKINS[2], hair=HAIRS[0], top="vest", sleeve=SLATE_DARK,
+                short=True, face=0, head=(0.0, -3.0), headset=True, cap_color=OBSIDIAN, cap_backward=True, thigh=0.43,
+                aims=((0.0, 1.0, 0.2), (0.0, 1.0, 0.2)), knees=(0.3, 1.0, 0.0))
 
     # Dedicated animated ON-AIR Red Tally Light (NOT flattened!)
     tally = M.ellipsoid(0.024, 0.028, 0.020, 10, 6, TALLY_RED, "tally_tripod")
@@ -1421,14 +1510,11 @@ def _build_robotic_baseline_camera(static_root, anim_root, tally_lights):
     tally_lights.append(tally)
 
 
-def _build_courtside_photographer(root):
-    """Courtside Sports Photographer crouched behind the West corner (-5.55, +7.55) with white telephoto lens."""
-    pos = (-5.55, 7.55, 0.0)
+def _build_courtside_photographer(root, pos=(-5.55, 7.55, 0.0), idx=0):
+    """Sports photographer on a low stool behind a corner, with a white telephoto lens on a monopod."""
     ph = root.attachNewNode("courtside_photographer")
     ph.setPos(pos)
     ph.setH(_heading_toward((pos[0], pos[1]), (0.0, 0.0)))
-
-    skin = SKINS[3]
 
     # Compact low folding photo stool (z = 0.27) + black camera gear bag beside photographer
     for sx in (-1, 1):
@@ -1448,61 +1534,15 @@ def _build_courtside_photographer(root):
     bzip.setPos(-0.34, -0.06, 0.19)
     bzip.setH(16.0)
 
-    # Crouched / low-seated photographer leaning forward toward the net
-    hips = M.ellipsoid(0.16, 0.125, 0.088, 12, 6, SLACKS, "ph_hips")
-    hips.reparentTo(ph)
-    hips.setPos(0.0, -0.04, 0.335)
-
-    # Wide stable crouched legs
-    _limb(ph, (-0.11, -0.02, 0.34), (-0.16, 0.24, 0.40), 0.066, 0.054, SLACKS, 10, "ph_lth")
-    _limb(ph, (-0.16, 0.24, 0.40), (-0.17, 0.22, 0.06), 0.052, 0.038, SLACKS, 10, "ph_lsh")
-    _add_shoe(ph, (-0.17, 0.26, 0.0), SHOE_DARK, length=0.18, width=0.08, height=0.052)
-
-    _limb(ph, (0.11, -0.02, 0.34), (0.15, 0.22, 0.38), 0.066, 0.054, SLACKS, 10, "ph_rth")
-    _limb(ph, (0.15, 0.22, 0.38), (0.16, 0.26, 0.06), 0.052, 0.038, SLACKS, 10, "ph_rsh")
-    _add_shoe(ph, (0.16, 0.30, 0.0), SHOE_DARK, length=0.18, width=0.08, height=0.052)
-
-    # Torso leaning intently forward in dark media vest
-    torso = M.loft(
-        [
-            (0.33, 0.152, 0.108, 0.0, -0.04),
-            (0.50, 0.152, 0.106, 0.0, 0.02),
-            (0.66, 0.178, 0.112, 0.0, 0.08),
-            (0.76, 0.188, 0.104, 0.0, 0.12),
-            (0.81, 0.064, 0.056, 0.0, 0.145),
-        ],
-        segs=14,
-        color=VEST_DARK,
-        name="ph_vest",
-        power=2.4,
-    )
-    torso.reparentTo(ph)
-    # Credential badge & bright press vest tab
-    press = M.box(0.12, 0.010, 0.036, GOLD_SOFT, "ph_press")
-    press.reparentTo(ph)
-    press.setPos(0.0, -0.032, 0.66)
-    press.setP(-22.0)
-
-    # Head pressed right up to the DSLR viewfinder, reversed cap
-    _cyl_between(ph, (0.0, 0.145, 0.80), (0.0, 0.165, 0.86), 0.040, skin, 8, "ph_neck")
-    phead = ph.attachNewNode("ph_head")
-    phead.setPos(0.0, 0.165, 0.845)
-    phead.setP(-6.0)
-    _add_head_details(phead, skin, HAIRS[3], headset=False, cap_color=VIOLET_DEEP, cap_backward=True)
-
-    # Arms: right hand on DSLR grip, left hand cradling the big white telephoto barrel
-    _limb(ph, (0.185, 0.11, 0.74), (0.19, 0.25, 0.62), 0.048, 0.040, SLATE_DARK, 8, "ph_rua")
-    _limb(ph, (0.19, 0.25, 0.62), (0.11, 0.30, 0.88), 0.038, 0.030, skin, 8, "ph_rfa")
-    _limb(ph, (-0.185, 0.11, 0.74), (-0.17, 0.29, 0.66), 0.048, 0.040, SLATE_DARK, 8, "ph_lua")
-    _limb(ph, (-0.17, 0.29, 0.66), (-0.04, 0.50, 0.90), 0.038, 0.030, skin, 8, "ph_lfa")
-    for hp in ((0.09, 0.31, 0.90), (-0.02, 0.51, 0.91)):
-        h = M.ellipsoid(0.028, 0.034, 0.024, 8, 5, skin, "ph_hand")
-        h.reparentTo(ph)
-        h.setPos(hp)
+    # Low-seated photographer: eye at the finder, left hand under the lens barrel
+    _add_person(ph, hip=(-0.050, 0.385), neck=(0.085, 0.902), hands=((0.095, 0.265, 0.965), (-0.030, 0.430, 0.925)),
+                feet=((0.200, 0.300, 0.0), (-0.200, 0.260, 0.0)), skin=SKINS[3 - idx], hair=HAIRS[3 - idx], top="vest",
+                sleeve=GUNMETAL, pants=CHINOS, short=True, face=0, head=(0.0, -2.0), cap_color=(VIOLET_DEEP, SLATE_DARK)[idx],
+                cap_backward=True, aims=((-0.2, 0.8, 0.7), (0.2, 1.0, 0.3)), palms=((0.8, 0, 0.3), (0, 0, -1)), knees=(0.35, 1.0, 1.2))
 
     # Pro DSLR Body + Iconic White Telephoto Lens + Slim Black Monopod
     cam = ph.attachNewNode("ph_dslr")
-    cam.setPos(0.01, 0.31, 0.935)
+    cam.setPos(0.01, 0.31, 1.040)
     cam.setP(4.0)  # aimed slightly up toward net height (1.5m)
 
     dbody = M.box(0.155, 0.095, 0.125, OBSIDIAN, "ph_dbody")
@@ -1557,7 +1597,7 @@ def _build_courtside_photographer(root):
     S.glossy(glass, *METAL)
 
     # Slim black monopod supporting the telephoto lens collar down to the floor
-    _cyl_between(ph, (0.01, 0.54, 0.0), (0.01, 0.54, 0.89), 0.014, OBSIDIAN, 8, "ph_mono")
+    _cyl_between(ph, (0.01, 0.54, 0.0), (0.01, 0.54, 1.00), 0.014, OBSIDIAN, 8, "ph_mono")
     mfoot = M.cylinder(0.026, 0.018, 8, GUNMETAL, "ph_mfoot")
     mfoot.reparentTo(ph)
     mfoot.setPos(0.01, 0.54, 0.0)
@@ -1581,6 +1621,7 @@ def build_officials(root, font=None):
     _build_tripod_broadcast_camera(static_root, container, tally_lights)
     _build_robotic_baseline_camera(static_root, container, tally_lights)
     _build_courtside_photographer(static_root)
+    _build_courtside_photographer(static_root, (6.05, 5.30, 0.0), 1)
 
     static_root.flattenStrong()
 
