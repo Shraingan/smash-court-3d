@@ -1,11 +1,14 @@
 """Smooth parametric surfaces for the characters: lofts, patches, tubes, sculpted head, plus the soft
 (skinned) meshes that bend across a joint without a seam."""
+import json
 import math
 import bisect as _bisect
 from panda3d.core import (
     BoundingSphere, Filename, Geom, GeomNode, GeomTriangles, GeomVertexAnimationSpec, GeomVertexArrayFormat,
     GeomVertexData, GeomVertexFormat, GeomVertexWriter, InternalName, LColor, Mat4, NodePath, PNMImage, PNMTextMaker,
     Point3, Quat, SamplerState, SparseArray, Texture, TransformBlend, TransformBlendTable, UserVertexTransform, Vec3)
+
+from ..boot import tick
 
 
 SKIN = (0.93, 0.76, 0.62, 1)
@@ -298,6 +301,7 @@ def _tris(tris, base, P, N, wrap):
 
 
 def _geom_np(vdata, tris, name):
+    tick()
     geom = Geom(vdata)
     geom.addPrimitive(tris)
     node = GeomNode(name)
@@ -338,7 +342,29 @@ class _Soft:
         self.grids, self.n, self.blends, self.vdata = [], 0, {}, None
         self.moving = SparseArray()                            # rows that depend on more than the first (still) bone
 
+    def store(self):
+        """The finished mesh as a NodePath (for the disk cache); load() turns it back."""
+        if self.vdata is None:
+            self._finish()
+        np = _geom_np(self.vdata, self.tris, "soft")
+        m = self.moving
+        np.setTag("soft", json.dumps([[list(k) for k in self.blends],
+                                      [[m.getSubrangeBegin(i), m.getSubrangeEnd(i)] for i in range(m.getNumSubranges())]]))
+        return np
+
+    @classmethod
+    def load(cls, np):
+        s = cls()
+        blends, moving = json.loads(np.getTag("soft"))
+        s.blends = {tuple(k): i for i, k in enumerate(blends)}
+        for a, b in moving:
+            s.moving.setRange(a, b - a)
+        geom = np.node().getGeom(0)
+        s.vdata, s.tris, s.grids = GeomVertexData(geom.getVertexData()), geom.getPrimitive(0), None
+        return s
+
     def add(self, P, N, C, wrap, T, W):
+        tick()
         self.grids.append((P, N, C, wrap, T, W))
         self.n += len(P) * len(P[0])
 

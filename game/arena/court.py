@@ -5,6 +5,7 @@ import random
 from panda3d.core import (Geom, GeomNode, GeomTriangles, GeomVertexData, GeomVertexFormat, GeomVertexWriter, LColorf, NodePath,
                           PNMImage, TextNode, TransparencyAttrib, Vec3)
 
+from .. import boot
 from ..models import primitives as M
 from ..sim.physics import HALF_L, HALF_W, HALF_W_D, NET_H, NET_POST_H, SHORT_LINE
 from ..view import shaders as S
@@ -175,7 +176,13 @@ def _floor_text(parent, text, x, y, h, size, max_w, color, font):
 
 def build_floor(root, font=None):
     """Hall floor, arena carpet, the PVC mat and the painted event marks."""
-    grp = root.attachNewNode("court_floor_system")
+    grp = boot.cached("floor", font and font.getName(), lambda: _model_floor(font))
+    grp.reparentTo(root)
+    return grp
+
+
+def _model_floor(font):
+    grp = NodePath("court_floor_system")
     felt = floor_texture()
 
     floor = M.quad(72.0, 72.0, (0.040, 0.043, 0.072, 1), "arena_floor", uv=(24, 24))
@@ -401,7 +408,7 @@ def build_net(arena):
     root = arena.root
     net, arena.net_vdata = _net_mesh()
     net.reparentTo(root)
-    tex = net_texture()
+    tex = boot.cached_texture("net", (), net_texture)
     net.setTexture(tex)
     net.setTransparency(TransparencyAttrib.MAlpha)
     net.setTwoSided(True)
@@ -440,7 +447,7 @@ def build_net(arena):
             tape.poly([(x - f * 0.02, f * 0.005, top - 0.70), (x + -f * 0.02, f * 0.005, top),
                        (x + f * 0.02, f * 0.005, top), (x + f * 0.02, f * 0.005, top - 0.70)], (0.95, 0.95, 0.96),
                       ((0, 0.0), (6.4, 0.0), (6.4, 0.94), (0, 0.94)))
-    tape = tape.node(root, "net_tape", _tape_texture())
+    tape = tape.node(root, "net_tape", boot.cached_texture("tape", (), _tape_texture))
     tape.setTwoSided(True)
     S.unlit(tape)
 

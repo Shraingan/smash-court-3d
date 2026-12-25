@@ -2,6 +2,8 @@
 import math
 from panda3d.core import GeomVertexFormat, GeomVertexData, GeomVertexWriter, Geom, GeomTriangles, GeomNode, NodePath, Vec3
 
+from ..boot import tick
+
 
 def _new_vdata(name, n):
     vdata = GeomVertexData(name, GeomVertexFormat.getV3n3c4t2(), Geom.UHStatic)
@@ -10,6 +12,7 @@ def _new_vdata(name, n):
 
 
 def _finish(name, vdata, tris):
+    tick()
     geom = Geom(vdata)
     geom.addPrimitive(tris)
     node = GeomNode(name)

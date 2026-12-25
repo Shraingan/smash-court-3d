@@ -16,9 +16,10 @@ import random
 import struct
 
 from panda3d.core import (BoundingBox, ColorBlendAttrib, Filename, Geom, GeomEnums, GeomNode, GeomTriangles,
-                          GeomVertexArrayFormat, GeomVertexData, GeomVertexFormat, OmniBoundingVolume,
+                          GeomVertexArrayFormat, GeomVertexData, GeomVertexFormat, NodePath, OmniBoundingVolume,
                           PNMImage, PNMTextMaker, Point3, SamplerState, Shader, TransparencyAttrib, Vec3)
 
+from .. import boot
 from ..view import shaders as S
 from .common import tex_from
 
@@ -795,6 +796,8 @@ class _Block:
         node.addGeom(geom)
         node.setBounds(box)
         node.setFinal(True)
+        if isinstance(box, BoundingBox):                                       # a .bam forgets them: see CrowdManager
+            node.setTag("box", " ".join("%.4f" % v for p in (box.getMin(), box.getMax()) for v in p))
         return node
 
 
@@ -811,21 +814,41 @@ class CrowdManager:
         self.root = root.attachNewNode("crowd_root")
         S.glossy(self.root, 10.0, 0.06)                                        # matte cloth and skin
         self.crowd_groups = []
-        self.lower_count = self.upper_count = 0
         self._last_t = None
         self._ex = self._clap = self._stick = 0.0
-        rng = random.Random(seed)
-        people = self.root.attachNewNode("crowd_people")
+        crowd = boot.cached("crowd", (seed, lower_stands, upper_stands), lambda: self._model(lower_stands, upper_stands, seed))
+        crowd.reparentTo(self.root)
+        for np in crowd.findAllMatches("**/+GeomNode"):                        # vertices are placed on the GPU
+            v = [float(x) for x in np.getTag("box").split()]
+            box = BoundingBox(Point3(*v[:3]), Point3(*v[3:])) if v else OmniBoundingVolume()
+            np.node().modifyGeom(0).setBounds(box)
+            np.node().setBounds(box)
+            np.node().setFinal(True)
+        people = crowd.find("crowd_people")
         people.setShader(_crowd_shader())
-        people.setTexture(_atlas())
+        people.setTexture(boot.cached_texture("crowd", (), _atlas))
+        self.crowd_groups = list(people.getChildren())
+        self.lower_count, self.upper_count = (int(x) for x in crowd.getTag("count").split())
+        self.spectator_count = self.lower_count + self.upper_count
+        flashes = crowd.find("crowd_flashes")
+        if not flashes.isEmpty():
+            flashes.setShader(Shader.make(Shader.SL_GLSL, _FLASH_VERT, _FLASH_FRAG))
+        self.root.setShaderInput("u_crowd", (0.0, 0.0, 0.0, 0.0))
+
+    def _model(self, lower_stands, upper_stands, seed):
+        """All seated people and the camera flashes, without their shaders."""
+        self.lower_count = self.upper_count = 0
+        rng = random.Random(seed)
+        crowd = NodePath("crowd")
+        people = crowd.attachNewNode("crowd_people")
         fmt = _vertex_format()
         phones = []
         for upper, stands in ((False, lower_stands), (True, upper_stands)):
             for stand in stands or ():
                 self._fill(people, stand, upper, rng, fmt, phones)
-        self.spectator_count = self.lower_count + self.upper_count
-        self._build_flashes(phones, rng, fmt)
-        self.root.setShaderInput("u_crowd", (0.0, 0.0, 0.0, 0.0))
+        self._build_flashes(crowd, phones, rng, fmt)
+        crowd.setTag("count", "%d %d" % (self.lower_count, self.upper_count))
+        return crowd
 
     def _fill(self, parent, stand, upper, rng, fmt, phones):
         name, (px, py, pz), width, rows = stand["name"], stand["pos"], float(stand["width"]), int(stand["rows"])
@@ -833,7 +856,6 @@ class CrowdManager:
         np = parent.attachNewNode("crowd_" + name)
         np.setPos(px, py, pz)
         np.setH(stand["h"])
-        self.crowd_groups.append(np)
         far = name in _FAR
         n_blocks = 1 if far or width < 12.0 else 3
         blocks = [_Block() for _ in range(n_blocks)]
@@ -846,6 +868,7 @@ class CrowdManager:
         cols = max(1, int(usable / 0.56))
         full = 0.64 if upper else 0.80
         for r in range(rows):
+            boot.tick()
             lod = 2 if upper or far or (width < 12.0 and r > 3) else (0 if r == 0 else 1)
             y0, z0 = -r * tread, (r + 1) * rise + 0.14
             chat = None                                                        # look yaw for the next seat
@@ -973,7 +996,7 @@ class CrowdManager:
         return rng.choice((0, 0, 1, 2, 3) if style in ("lap", "cross", "chin", "phone") else (0, 1, 3, 3))
 
     # ----------------------------------------------------------------------------------- camera flashes
-    def _build_flashes(self, spots, rng, fmt, count=48):
+    def _build_flashes(self, parent, spots, rng, fmt, count=48):
         """Star flares in one Geom; the shader picks who fires and turns the quads to the camera."""
         if not spots:
             return
@@ -989,8 +1012,7 @@ class CrowdManager:
             idx.extend(4 * k + i for i in (0, 1, 2, 0, 2, 3))
         blk = _Block()
         blk.a, blk.b, blk.c, blk.idx, blk.n = a, b, c, idx, 4 * count
-        node = self.root.attachNewNode(blk.build("crowd_flashes", fmt, OmniBoundingVolume()))
-        node.setShader(Shader.make(Shader.SL_GLSL, _FLASH_VERT, _FLASH_FRAG))
+        node = parent.attachNewNode(blk.build("crowd_flashes", fmt, OmniBoundingVolume()))
         node.setTransparency(TransparencyAttrib.MAlpha)
         node.setAttrib(ColorBlendAttrib.make(ColorBlendAttrib.MAdd, ColorBlendAttrib.OIncomingAlpha, ColorBlendAttrib.OOne))
         node.setDepthWrite(False)

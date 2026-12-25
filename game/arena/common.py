@@ -7,6 +7,7 @@ from panda3d.core import (ColorBlendAttrib, Geom, GeomEnums, GeomNode, GeomTrian
                           LMatrix4f, LPoint3f, NodePath, SamplerState, Texture, TransformState, TransparencyAttrib,
                           Vec3)
 
+from ..boot import tick
 from ..view import shaders as S
 
 _PACK = struct.Struct("<6f4B2f").pack
@@ -26,6 +27,7 @@ NO_BOTTOM = ("x", "-x", "y", "-y", "z")
 
 def tex_from(img, name, repeat=False, aniso=8):
     """Mip-mapped, anisotropic texture from a PNMImage."""
+    tick()
     tex = Texture(name)
     tex.load(img)
     tex.setMinfilter(SamplerState.FT_linear_mipmap_linear)
@@ -73,6 +75,7 @@ class Batch:
         self.at()
 
     def at(self, x=0.0, y=0.0, z=0.0, h=0.0, p=0.0, r=0.0, base=None):
+        tick()
         m = LMatrix4f(TransformState.makePosHpr(LPoint3f(x, y, z), Vec3(h, p, r)).getMat())
         if base is not None:
             m = m * base

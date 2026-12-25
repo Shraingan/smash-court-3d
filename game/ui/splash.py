@@ -37,6 +37,7 @@ class Splash:
         self.t0 = self.last = time.perf_counter()
         self.goal = self.shown = 0.0
         self.done_at = None
+        self.warm = False
         self.on_done = None
         self.ar = ar = base.getAspectRatio()
         self.scene = NodePath("splash")
@@ -217,10 +218,13 @@ class Splash:
     def _task(self, task):
         now = time.perf_counter()
         if self.done_at is None and now - self.t0 >= MIN_TIME and self.shown > 0.985:
-            self.done_at = now
-            self._world(True)
-            if self.on_done:
-                self.on_done()
+            if not self.warm:                   # one frame hidden behind the picture: shaders and textures go to the GPU
+                self.warm = True
+                self._world(True)
+                if self.on_done:
+                    self.on_done()
+            else:
+                self.done_at = now
         over = self._draw(now - self.t0, now - self.last)
         self.last = now
         if over:

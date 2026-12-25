@@ -5,6 +5,7 @@ string bed.  Finished rackets are cached per variant, so every further player on
 import bisect
 import math
 from panda3d.core import NodePath, PNMImage, SamplerState, TextNode, Texture, TransparencyAttrib, Vec3
+from .. import boot
 from .primitives import MeshBuilder
 
 BLACK = (0.045, 0.045, 0.055, 1.0)
@@ -325,6 +326,6 @@ def make_racket(frame_color=None, accent=None, grip=None, scale=1.15, variant="n
     Returns (root, sweet) with sweet at the head centre."""
     key = (variant, frame_color, grip, scale)
     if key not in _cache:
-        _cache[key] = _build(*key)
+        _cache[key] = boot.cached("racket_" + variant, key, lambda: _build(*key))
     root = _cache[key].copyTo(NodePath())
     return root, root.find("sweet")

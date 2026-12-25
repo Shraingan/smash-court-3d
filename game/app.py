@@ -20,6 +20,7 @@ from direct.showbase.ShowBase import ShowBase
 from panda3d.core import (AntialiasAttrib, ClockObject, ColorBlendAttrib, DirectionalLight, OrthographicLens,
                           Point2, Point3, TransparencyAttrib, Vec3, WindowProperties)
 
+from . import boot
 from . import config as C
 from .actors import anticipation
 from .actors.athlete import Athlete, Shuttle, new_stats
@@ -56,7 +57,8 @@ PLAYING = ("serve", "rally", "point")
 
 
 class Game(ShowBase):
-    def __init__(self):
+    def __init__(self, splash=False):
+        """splash: opening animation and mesh cache (the real program); tests and tools build everything at once."""
         ShowBase.__init__(self)
         self.disableMouse()
         self.setBackgroundColor(0.02, 0.025, 0.04, 1)
@@ -65,6 +67,14 @@ class Game(ShowBase):
 
         from .ui import UI, load_font
         self.font = load_font(self.loader)
+        self.ready = False               # True once the menu is up
+        self.splash = None
+        if splash:
+            from .ui.splash import Splash
+            boot.set_cache_dir(os.path.join(self.data_dir, "meshes"))
+            self.splash = Splash(self, self.font)
+            boot.set_heartbeat(self.splash.pump)
+        self._progress(0.06, "正在准备音效")
         try:
             from .audio.sound import Sound
             self.sound = Sound(self.loader, os.path.join(self.data_dir, "sounds"))
@@ -95,6 +105,7 @@ class Game(ShowBase):
         self.shake = self.fov_kick = self.hitstop = self.excite = 0.0
 
         # ---- world
+        self._progress(0.14, "正在搭建球场")
         self._setup_lights()
         self.arena = Arena(self.render, self.font)
         self.fx = Effects(self.render, self.camera)
@@ -102,7 +113,11 @@ class Game(ShowBase):
         self.shuttle.glow = self._shuttle_glow()
         self.trail = Ribbon(self.render, 16, 0.045, (1, 1, 1, 0.55))
         self.swoosh = {}
-        cast = {key: self._make_athlete(key, *spec) for key, spec in CAST.items()}
+        cast = {}
+        for i, (key, spec) in enumerate(CAST.items()):
+            self._progress(0.50 + 0.11 * i, "球员入场")
+            cast[key] = self._make_athlete(key, *spec)
+        self._progress(0.94, "正在检录")
         self.player, self.mate, self.ai, self.ai2 = (cast[k] for k in "PTAB")
         self.doubles = False
         self.athletes = [self.player, self.ai]
@@ -119,11 +134,23 @@ class Game(ShowBase):
         self.tp_cam = ThirdPersonCamera(self)
         self.fp_cam = FirstPersonCamera(self)
         self.hud = HudFeed(self)
-        self.controls = Controls(self)
         self._set_roster(False)
+        boot.set_heartbeat(None)
+        if self.splash:
+            self.splash.finish(self._open)
+        else:
+            self._open()
 
+    def _progress(self, value, text):
+        if self.splash:
+            self.splash.progress(value, text)
+
+    def _open(self):
+        """Everything is built (and the splash starts to slide away): the menu comes in."""
+        self.controls = Controls(self)
         self.taskMgr.add(self._loop, "loop")
         self._enter_menu()
+        self.ready = True
 
     # ------------------------------------------------------------------ construction
     @staticmethod

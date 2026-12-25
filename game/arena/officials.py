@@ -23,6 +23,7 @@ from panda3d.core import (
     Vec3,
 )
 
+from .. import boot
 from ..models import primitives as M
 from ..view import shaders as S
 from .common import tex_from
@@ -1609,12 +1610,22 @@ def build_officials(root, font=None):
 
     Returns state dict: {"umpire_head": NodePath, "tally_lights": [NodePath, ...], "time": 0.0}.
     """
-    container = root.attachNewNode("courtside_officials")
+    container = boot.cached("officials", font and font.getName(), lambda: _model_officials(font))
+    container.reparentTo(root)
+    return {
+        "umpire_head": container.find("**/umpire_head"),
+        "tally_lights": list(container.findAllMatches("**/=tally")),
+        "time": 0.0,
+    }
+
+
+def _model_officials(font):
+    container = NodePath("courtside_officials")
     static_root = container.attachNewNode("officials_static")
     S.glossy(static_root, *MATTE)
     tally_lights = []
 
-    umpire_head = _build_umpire_station(static_root, container, font=font)
+    _build_umpire_station(static_root, container, font=font)
     _build_service_judge(static_root, container)
     _build_line_judges(static_root)
     _build_gear_and_coaches(static_root)
@@ -1624,12 +1635,9 @@ def build_officials(root, font=None):
     _build_courtside_photographer(static_root, (6.05, 5.30, 0.0), 1)
 
     static_root.flattenStrong()
-
-    return {
-        "umpire_head": umpire_head,
-        "tally_lights": tally_lights,
-        "time": 0.0,
-    }
+    for light in tally_lights:
+        light.setTag("tally", "1")
+    return container
 
 
 def update_officials(state, dt):

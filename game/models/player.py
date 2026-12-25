@@ -13,6 +13,7 @@ import math
 from panda3d.core import (
     CallbackNode, ClockObject, NodePath, OmniBoundingVolume, PythonCallbackObject, UserVertexTransform, Mat4, Vec3)
 from . import racket as RK
+from .. import boot
 from ..view import shaders as _S
 from ..anim.skeleton import FORE, HIP_H, SHIN, SHOULDER, THIGH, UPPER
 from .surface import (
@@ -139,18 +140,22 @@ class PlayerBody:
         """Attach the rigid part `key`; build(root) models it the first time only."""
         tpl = _CACHE.get(key)
         if tpl is None:
-            tpl = _CACHE[key] = NodePath("tpl")
-            self._tpl = tpl
-            build(tpl)
-            for n in tpl.getChildren():
-                if n.getName().startswith("geo_"):
-                    n.flattenStrong()
-                else:
-                    n.removeNode()
+            tpl = _CACHE[key] = boot.cached("body_" + (key if isinstance(key, str) else key[0]), key,
+                                            lambda: self._model_rigid(build))
         for n in tpl.getChildren():
             c = n.copyTo(joint)
             if n.getName() == "geo_skin":
                 c.setColorScale(self._tone)
+
+    def _model_rigid(self, build):
+        tpl = self._tpl = NodePath("tpl")
+        build(tpl)
+        for n in tpl.getChildren():
+            if n.getName().startswith("geo_"):
+                n.flattenStrong()
+            else:
+                n.removeNode()
+        return tpl
 
     def _put(self, np, joint, mat, pos=None, hpr=None):
         """Place a mesh under `joint` (inside the template being built) and batch it by material."""
@@ -170,8 +175,11 @@ class PlayerBody:
         """Attach the skinned part `key`; build(soft) models it the first time only."""
         s = _CACHE.get(key)
         if s is None:
-            s = _CACHE[key] = _Soft()
-            build(s)
+            def model():
+                soft = _Soft()
+                build(soft)
+                return soft.store()
+            s = _CACHE[key] = _Soft.load(boot.cached("soft_" + (key if isinstance(key, str) else key[0]), key, model))
         np = joint.attachNewNode("geo_" + mat)
         s.node(mat, [self._still] + bones, reach).reparentTo(np)
         _S.glossy(np, *_MATS[mat])
@@ -183,7 +191,7 @@ class PlayerBody:
 
     # ------------------------------------------------------------ jersey & shorts
     def _build_kit(self, P, number):
-        tex = self._paint_kit(P, number)
+        tex = boot.cached_texture("kit_" + number, sorted(P.items()), lambda: self._paint_kit(P, number))
         B = self._bend
         self._soft("belly", self.spine, "jersey", [B["chest"].half, B["spine"].back, self._lift["R"], self._lift["L"]],
                    lambda s: self._model_jersey(s, "belly"), tex)

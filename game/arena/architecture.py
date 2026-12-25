@@ -7,6 +7,7 @@ import math
 
 from panda3d.core import NodePath, PNMImage, TextNode, TextureStage, TransparencyAttrib
 
+from .. import boot
 from ..view import shaders as S
 from .common import ALL_FACES, Batch, additive, shade, tex_from, unlit_fixed
 
@@ -558,7 +559,14 @@ def _build_cube(k):
 # ---------------------------------------------------------------- public
 def build_architecture(root, font=None):
     """Build the hall under root. Returns the state for update_architecture()."""
-    arch = root.attachNewNode("arena_architecture")
+    arch = boot.cached("hall", font and font.getName(), lambda: _model_hall(font))
+    arch.reparentTo(root)
+    return dict(root=arch, trim=arch.find("trims"), led=arch.find("led_faces"),
+                pages=[arch.find("arena_page_%d" % i) for i in (0, 1)], stage=TextureStage.getDefault(), time=0.0, fade=1.0)
+
+
+def _model_hall(font):
+    arch = NodePath("arena_architecture")
     k = _Kit(arch, font)
     _build_boards(k)
     _build_stands(k)
@@ -568,7 +576,7 @@ def build_architecture(root, font=None):
     _build_roof(k)
     _build_cube(k)
     k.finish()
-    return dict(root=arch, trim=k.trim, led=k.led, pages=k.pages, stage=TextureStage.getDefault(), time=0.0, fade=1.0)
+    return arch
 
 
 def update_architecture(state, dt):

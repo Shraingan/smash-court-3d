@@ -26,13 +26,15 @@ if "--fps" in sys.argv:
 
 def main():
     from game.app import Game
-    app = Game()
+    app = Game(splash=True)
     if "--selftest" in sys.argv:
         # auto-start a match, save screenshots, then quit (used for verification)
         out = sys.argv[sys.argv.index("--selftest") + 1]
         state = {"n": 0}
 
         def tick(task):
+            if not app.ready:               # the opening animation is still running
+                return task.cont
             state["n"] += 1
             n = state["n"]
             if n == 90:
