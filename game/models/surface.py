@@ -37,9 +37,10 @@ _MATS = {
 # materials with their own ambient light: skin and hair are kept bright and soft, the face is almost flat
 _FAR = (0.0, 0.0, 400.0)
 _LIGHTS = {
-    "skin": dict(u_sky=(0.56, 0.56, 0.61), u_ground=(0.43, 0.39, 0.37)),
-    "face": dict(u_sky=(0.70, 0.69, 0.72), u_ground=(0.62, 0.57, 0.56), u_spot0=_FAR, u_spot1=_FAR, u_shadow_on=0.0),
-    "mane": dict(u_sky=(0.66, 0.66, 0.72), u_ground=(0.46, 0.42, 0.44)),
+    "skin": dict(u_sky=(0.62, 0.61, 0.64), u_ground=(0.52, 0.47, 0.45)),
+    "face": dict(u_sky=(0.90, 0.86, 0.85), u_ground=(0.82, 0.75, 0.73), u_spot0=_FAR, u_spot1=_FAR, u_shadow_on=0.0),
+    "mane": dict(u_sky=(0.60, 0.60, 0.66), u_ground=(0.50, 0.46, 0.48)),
+    "band": dict(u_sky=(0.70, 0.70, 0.74), u_ground=(0.66, 0.64, 0.66)),
 }
 
 

@@ -23,23 +23,25 @@ EYE_Z = 0.1040
 #   eye   x, half width, height above / below the centre line, tilt, lash thickness, iris (rx, rz), droop of the lid
 #   brow  inner x, z / peak x, z / outer x, z, thickness
 #   mouth half width, lift of the corners, sideways smirk
+#   extra little marks: plaster over the nose, freckles, beauty spot
 STYLES = {
     "spiky": dict(
-        face=(1.00, 1.00, 0.000, 0.0), eye=(0.0345, 0.0172, 0.0122, 0.0094, 0.0008, 0.0040, (0.0092, 0.0122), 0.0),
+        face=(1.00, 1.00, -0.008, 0.0), eye=(0.0350, 0.0184, 0.0134, 0.0102, 0.0008, 0.0042, (0.0101, 0.0134), 0.0),
         iris=((0.36, 0.13, 0.03, 1), (1.0, 0.66, 0.16, 1)),
-        brow=((0.0125, 0.1270), (0.0370, 0.1365), (0.0560, 0.1290), 0.0060), mouth=(0.0145, 0.0026, 0.0012)),
+        brow=((0.0125, 0.1285), (0.0370, 0.1385), (0.0575, 0.1305), 0.0064), mouth=(0.0145, 0.0026, 0.0012)),
     "swept": dict(
-        face=(0.965, 0.95, 0.000, -0.3), eye=(0.0340, 0.0176, 0.0116, 0.0090, 0.0016, 0.0042, (0.0090, 0.0116), 0.15),
+        face=(0.965, 0.96, -0.008, -0.2), eye=(0.0345, 0.0188, 0.0128, 0.0098, 0.0016, 0.0044, (0.0099, 0.0128), 0.15),
         iris=((0.03, 0.22, 0.16, 1), (0.40, 0.86, 0.52, 1)),
-        brow=((0.0140, 0.1290), (0.0380, 0.1350), (0.0550, 0.1300), 0.0042), mouth=(0.0125, 0.0020, 0.0)),
+        brow=((0.0140, 0.1310), (0.0380, 0.1370), (0.0560, 0.1315), 0.0044), mouth=(0.0125, 0.0020, 0.0), extra="freckles"),
     "quiff": dict(
-        face=(1.02, 1.07, 0.002, 0.8), eye=(0.0350, 0.0170, 0.0098, 0.0080, 0.0024, 0.0042, (0.0086, 0.0104), 0.25),
+        face=(1.02, 1.07, -0.005, 0.8), eye=(0.0352, 0.0180, 0.0104, 0.0084, 0.0026, 0.0044, (0.0092, 0.0112), 0.25),
         iris=((0.03, 0.17, 0.42, 1), (0.28, 0.74, 1.0, 1)),
-        brow=((0.0130, 0.1215), (0.0400, 0.1330), (0.0570, 0.1285), 0.0070), mouth=(0.0165, 0.0030, 0.0024)),
+        brow=((0.0130, 0.1215), (0.0400, 0.1330), (0.0570, 0.1285), 0.0070), mouth=(0.0175, 0.0032, 0.0022), grin=0.0062,
+        brows=(0.42, 0.25, 0.10, 1), extra="plaster"),
     "curtain": dict(
-        face=(0.98, 0.93, 0.002, -0.4), eye=(0.0342, 0.0174, 0.0100, 0.0090, -0.0004, 0.0044, (0.0090, 0.0112), 0.55),
+        face=(0.98, 0.94, -0.006, -0.3), eye=(0.0345, 0.0186, 0.0110, 0.0096, -0.0004, 0.0048, (0.0098, 0.0122), 0.55),
         iris=((0.24, 0.12, 0.42, 1), (0.72, 0.56, 0.98, 1)),
-        brow=((0.0150, 0.1310), (0.0360, 0.1345), (0.0545, 0.1280), 0.0040), mouth=(0.0115, 0.0012, -0.0010)),
+        brow=((0.0150, 0.1310), (0.0360, 0.1345), (0.0545, 0.1280), 0.0040), mouth=(0.0115, 0.0012, -0.0010), extra="spot"),
 }
 
 
@@ -180,22 +182,41 @@ def _paint_face(st, skin, hair):
         cv.brush([(X(e), low(e) - 0.0002) for e in es[8:]], lambda f: 0.0015 * f + 0.0002, lash, 0.90)
         cv.brush([(X(e), low(e) - 0.0002) for e in es[1:10]], lambda f: 0.0006, deep, 0.45)
         # brow
+        bc = st.get("brows") or _mixc(hair, INK, 0.50)
         (bx0, bz0), (bx1, bz1), (bx2, bz2), bt = st["brow"]
         cv.brush(_bez((s * bx0, bz0), (s * bx1, bz1), (s * bx2, bz2), 14),
-                 lambda f: bt * min(1.0, 0.72 + 1.6 * f) * (1.0 - max(0.0, f - 0.35) / 0.65 * 0.86), _mixc(hair, INK, 0.45))
+                 lambda f: bt * min(1.0, 0.72 + 1.6 * f) * (1.0 - max(0.0, f - 0.35) / 0.65 * 0.86), bc)
     # nose: only the shadow under the tip and a soft light on it
     cv.fill([(-0.0052, 0.0642), (0.0, 0.0628), (0.0052, 0.0642), (0.0030, 0.0610), (0.0, 0.0600), (-0.0030, 0.0610)], shade, 0.55)
     cv.fill(_oval(0.0004, 0.0725, 0.0016, 0.0024), _mixc(skin, (1, 1, 1, 1), 0.7), 0.45)
-    # mouth: tapered line, lifted corners, shadow of the lower lip
+    # mouth: tapered line, lifted corners, shadow of the lower lip; a grin shows the teeth
     mw, lift, smirk = st["mouth"]
     mz = 0.0455
     m = [(mw * e, mz + lift * e * e + smirk * e - 0.0006 * _g(e, 0.25)) for e in (-1.0 + i / 9.0 for i in range(19))]
+    grin = st.get("grin", 0.0)
+    if grin:
+        cv.fill(m + [(x, z - grin * (1.0 - (x / mw) ** 2) ** 0.8) for x, z in m[::-1]], _mulc(deep, (0.80, 0.55, 0.60)))
+        cv.fill(m[1:-1] + [(x, z - 0.70 * grin * (1.0 - (x / mw) ** 2) ** 0.7) for x, z in m[-2:0:-1]], (0.98, 0.97, 0.96))
     cv.brush(m, lambda f: 0.0004 + 0.0015 * math.sin(math.pi * f) ** 0.8, _mulc(deep, (0.75, 0.6, 0.65)))
     for e in (-1, 1):
         x, z = m[0] if e < 0 else m[-1]
         cv.brush([(x - e * 0.0008, z - 0.0004), (x + e * 0.0004, z + 0.0002), (x + e * 0.0011, z + 0.0012)], lambda f: 0.0010, deep, 0.8)
-    cv.brush([(mw * 0.42 * e, mz - 0.0072 - 0.0008 * (1 - e * e)) for e in (-1, -0.5, 0, 0.5, 1)],
+    cv.brush([(mw * 0.42 * e, mz - 0.0072 - 0.6 * grin - 0.0008 * (1 - e * e)) for e in (-1, -0.5, 0, 0.5, 1)],
              lambda f: 0.0014 * math.sin(math.pi * f), shade, 0.60)
+    extra = st.get("extra")
+    if extra == "freckles":
+        for x, z, r in ((0.0310, 0.0800, 8), (0.0372, 0.0775, 7), (0.0440, 0.0805, 8), (0.0268, 0.0762, 6), (0.0405, 0.0828, 6)):
+            for s in (1, -1):
+                cv.fill(_oval(s * x + 0.0006, z, r * 1.1e-4, r * 0.9e-4, 10), deep, 0.50)
+    elif extra == "spot":
+        cv.fill(_oval(-0.0425, 0.0845, 0.0011, 0.0011, 12), INK, 0.85)
+    elif extra == "plaster":
+        x0, x1, z0, z1 = -0.0165, 0.0165, 0.0775, 0.0875
+        c = 0.0028
+        box = lambda g: [(x0 - g, z0 + c), (x0 + c, z0 - g), (x1 - c, z0 - g), (x1 + g, z0 + c), (x1 + g, z1 - c), (x1 - c, z1 + g), (x0 + c, z1 + g), (x0 - g, z1 - c)]
+        cv.fill(box(0.0005), deep, 0.45)
+        cv.fill(box(0.0), (0.97, 0.94, 0.90))
+        cv.fill([(-0.0062, z0), (0.0062, z0), (0.0062, z1), (-0.0062, z1)], (0.86, 0.80, 0.76))
     tex = cv.texture("face")
     tex.setWrapU(SamplerState.WMClamp); tex.setWrapV(SamplerState.WMClamp)
     return tex
@@ -259,7 +280,7 @@ def _model_face(put, H, st):
                 x, y = w * s, yc + (yc - yb) * c
             ax, fw = abs(x), _sst(0.0, 0.5, c)
             d = -0.0030 * eye_z * _g(ax - 0.0330, 0.0170) + 0.0018 * cheek_z * _g(ax - 0.0390, 0.0170)
-            br.append(Vec3(x, y + d * fw, z))
+            br.append(Vec3(x, y, z))
             if fw > 0.0 and ax < 0.030:
                 d += (0.0120 * tip * _g(x, 0.0062) + 0.0036 * bridge * _g(x, 0.0062) + lips * _g(x, 0.0130)) * fw
             fr.append(Vec3(x, y + d * fw, z))
@@ -274,9 +295,9 @@ def _model_face(put, H, st):
     A, B = _normals(base, mid, False), _normals(full, mid, False)
     N = []
     for j, (ra, rb) in enumerate(zip(A, B)):
-        nr = []
+        w, nr = rows[j][1], []
         for i, (a, b) in enumerate(zip(ra, rb)):
-            q = a * 0.72 + b * 0.28 + Vec3(0, 0.10, 0.34)
+            q = a * 0.34 + b * 0.22 + Vec3(trig[i][0] * 0.42, trig[i][1] * 0.52, 0.10) * _sst(0.0, 0.03, w)
             q.normalize()
             nr.append(q)
         nr[0] = nr[-1] = (nr[0] + nr[-1]) * 0.5
@@ -285,25 +306,25 @@ def _model_face(put, H, st):
 
 
 def _model_ears(put, H, st):
-    """Simple drawn ear: a rounded shell with one darker hollow."""
+    """Simple drawn ear: a flat rounded shell with one soft hollow."""
     w = 0.0765 * st["face"][0]
-    n = 18
-    rows = ((0.02, 0.0018, 0.70), (0.34, 0.0020, 0.72), (0.58, 0.0052, 0.84), (0.76, 0.0088, 1.0), (0.92, 0.0086, 1.0),
-            (1.00, 0.0050, 0.98), (0.86, -0.0010, 0.84), (0.60, -0.0060, 0.74))
+    n = 20
+    rows = ((0.02, 0.0050, 0.78), (0.30, 0.0050, 0.78), (0.52, 0.0066, 0.84), (0.70, 0.0092, 0.98), (0.86, 0.0086, 1.0),
+            (0.97, 0.0052, 1.0), (1.00, 0.0010, 0.97), (0.84, -0.0060, 0.90))
     for sx in (1, -1):
         ear = H.attachNewNode("ear")
-        ear.setPos(sx * (w - 0.0012), -0.0130, 0.0960)
-        ear.setHpr(sx * 24.0, -10.0, sx * 6.0)
+        ear.setPos(sx * (w - 0.0020), -0.0140, 0.0960)
+        ear.setHpr(sx * 26.0, -10.0, sx * 6.0)
         P, C = [], []
         for f, h, k in rows:
             pr, cr = [], []
             for i in range(n):
                 c, s = math.cos(TAU * i / n), math.sin(TAU * i / n)
                 ry = 0.0125 * (1.0 - 0.30 * _sst(0.1, -1.0, s))
-                pr.append(Vec3(sx * h * (1.0 - 0.55 * _sst(0.3, 1.0, c)), ry * c * f, (0.0225 if s > 0 else 0.0235) * s * f))
+                pr.append(Vec3(sx * h, ry * c * f, (0.0225 if s > 0 else 0.0235) * s * f))
                 cr.append(_mulc(GREY, (k, k * (0.86 + 0.14 * k), k * (0.84 + 0.16 * k))))
             P.append(pr); C.append(cr)
-        N = _normals(P, lambda i, j: Vec3(sx if j < 5 else -sx * 0.2, P[j][i].y * 20 * (j > 3), P[j][i].z * 20 * (j > 3)), True)
+        N = _normals(P, lambda i, j: Vec3(sx if j < 6 else -sx * 0.2, P[j][i].y * 20 * (j > 4), P[j][i].z * 20 * (j > 4)), True)
         N = [[(q * 0.6 + Vec3(sx * 0.35, 0.1, 0.3)).normalized() for q in r] for r in N]
         put(_grid_np(P, N, C, True, "ear"), ear, "skin")
 
@@ -321,11 +342,16 @@ def _hull(lon, lat, h=0.0):
         p = Vec3(_HC.x + _HR.x * cl * sa, _HC.y + _HR.y * cl * ca, _HC.z + _HR.z * sl)
         n = Vec3(cl * sa / _HR.x, cl * ca / _HR.y, sl / _HR.z)
     else:
-        k = 1.0 - 0.16 * b * b
+        k = 1.0 - 0.08 * b * b
         p = Vec3(_HC.x + _HR.x * k * sa, _HC.y + _HR.y * k * ca, _HC.z + _HR.z * b)
         n = Vec3(sa / _HR.x, ca / _HR.y, 3.0 * b)
     n.normalize()
     return p + n * h, n
+
+
+def _dir(lon, lat):
+    a, b = _rad(lon), _rad(lat)
+    return Vec3(math.cos(b) * math.sin(a), math.cos(b) * math.cos(a), math.sin(b))
 
 
 class _Mane:
@@ -354,18 +380,23 @@ class _Mane:
                 c = _mixc(self.lo, self.mid, _sst(h0, h0 + 50.0, lat))
                 if side is not None:
                     c = _mixc(side, c, _sst(30.0, 36.0, lat))
-                cr.append(_mixc(c, self.shine, 0.55 * _g(lat - 56.0, 7.0)))
+                cr.append(_mixc(c, self.shine, 0.22 * _g(lat - 56.0, 7.0)))
             P.append(pr); C.append(cr)
         N = _normals(P, lambda i, j: P[j][i] - _HC, True)
         self.put(_grid_np(P, N, C, True, "cap"), self.H, "mane")
 
-    def clump(self, a, b, w, h0=0.004, h1=0.010, bulge=0.004, flat=0.42, root=0.70, m=8, curl=0.0, tone=0.0, sharp=2.0):
-        """Tapered chunk from (lon, lat) a to b; h0 / h1 distance from the skull at root and tip, curl bends it sideways."""
+    def clump(self, a, b, w, h0=0.004, h1=0.010, bulge=0.004, flat=0.42, root=0.70, m=8, curl=0.0, tone=0.0, sharp=2.0, arc=False):
+        """Tapered chunk from (lon, lat) a to b; h0 / h1 distance from the skull at root and tip, curl bends it sideways;
+        arc takes the shortest way over the head (across the crown)."""
         pts, ups = [], []
+        da, db = _dir(*a), _dir(*b)
         for k in range(m + 1):
             f = k / m
             lon = _lerp(a[0], b[0], f) + curl * math.sin(math.pi * f)
             lat = _lerp(a[1], b[1], f)
+            if arc:
+                d = da * (1.0 - f) + db * f
+                lon, lat = math.degrees(math.atan2(d.x, d.y)), math.degrees(math.atan2(d.z, math.hypot(d.x, d.y)))
             p, n = _hull(lon, min(lat, 89.0), h0 + (h1 - h0) * f ** 1.6 + bulge * math.sin(math.pi * f ** 0.8))
             pts.append(p); ups.append(n)
         self._strand(pts, ups, w, flat, root, tone, sharp)
@@ -404,87 +435,91 @@ class _Mane:
             P.append(pr); N.append(nr); C.append(cr)
         self.put(_grid_np(P, N, C, True, "clump"), self.H, "mane")
 
-    def ring(self, lons, lat0, dlat, dlon, w, h1, jit=0.12, **kw):
-        """A row of similar clumps."""
-        r = self.rnd
-        for lon in lons:
-            self.clump((lon + r(-3, 3), lat0 + r(-3, 3)), (lon + dlon * (1 if lon >= 0 else -1) + r(-5, 5), lat0 + dlat * r(0.9, 1.1)),
-                       w * r(1 - jit, 1 + jit), h1=h1 * r(1 - 2 * jit, 1 + 2 * jit), tone=r(-0.25, 0.30), **kw)
 
-
-_FULL = ((0, 34), (30, 32), (46, 24), (58, 8), (68, -14), (76, -20), (84, -8), (94, 5), (104, 2), (116, -16), (134, -34), (180, -42))
+_FULL = ((0, 34), (30, 32), (46, 24), (58, 6), (66, -16), (76, -24), (85, -12), (94, -9), (103, -14), (114, -27), (134, -38), (180, -42))
+_BAND = ((0, 23), (40, 21), (54, 8), (64, -14)) + _FULL[5:]
 _BOB = ((0, 34), (28, 32), (44, 22), (56, 0), (66, -34), (80, -46), (180, -54))
 
 
 def _hair_spiky(M, headband):
-    M.cap(_FULL, lambda lon, lat: 0.0095 if lat > 24 else 0.0050)
+    M.cap(_BAND if headband else _FULL, lambda lon, lat: 0.0070 if lat > 24 else 0.0045)
     # below the band: sideburns and short ends round the back
     for s in (1, -1):
-        for lon, la, w, h in ((61, -24, 0.0120, 0.003), (71, -34, 0.0125, 0.005), (82, -16, 0.0120, 0.006), (97, -10, 0.0140, 0.010),
-                              (111, -26, 0.0170, 0.016), (128, -38, 0.0185, 0.020), (146, -46, 0.0185, 0.022), (164, -50, 0.0185, 0.022)):
+        for lon, la, w, h in ((61, -26, 0.0120, 0.003), (71, -38, 0.0125, 0.004), (82, -20, 0.0120, 0.008), (97, -14, 0.0140, 0.012),
+                              (111, -28, 0.0170, 0.016), (128, -38, 0.0185, 0.020), (146, -46, 0.0185, 0.022), (164, -50, 0.0185, 0.022)):
             M.clump((s * lon, 13), (s * (lon + 5), la), w, h0=-0.003, h1=h, bulge=0.001, root=0.9, tone=0.12 if lon in (71, 111, 146) else -0.08)
-    # above it: spikes in three crowns, sweeping up and back
-    M.ring((66, 96, 126, 156, 180, -66, -96, -126, -156), 32, -16, 10, 0.0270, 0.034, root=0.85, bulge=0.004, flat=0.5, sharp=1.7)
-    M.ring((50, 86, 122, 158, -50, -86, -122, -158), 54, -10, 12, 0.0290, 0.044, root=0.85, bulge=0.004, flat=0.5, sharp=1.6)
-    M.ring((10, 75, 140, -75, -140), 76, -14, 10, 0.0300, 0.046, root=0.85, bulge=0.004, flat=0.5, sharp=1.6)
+    # above it: big spikes in three crowns, sweeping back
+    for lon0, lat0, lon1, lat1, w, h in (
+            (64, 50, 84, 13, 0.0280, 0.026), (94, 52, 112, 10, 0.0290, 0.034), (124, 50, 138, 14, 0.0300, 0.038), (156, 52, 164, 8, 0.0300, 0.036),
+            (58, 72, 84, 34, 0.0290, 0.040), (104, 74, 122, 36, 0.0300, 0.050), (150, 72, 158, 34, 0.0310, 0.050),
+            (40, 84, 74, 58, 0.0280, 0.044), (120, 86, 140, 58, 0.0290, 0.056)):
+        for s in (1, -1):
+            j = M.rnd(-6, 6)
+            M.clump((s * lon0, lat0), (s * lon1 + j, lat1 + j * 0.5), w, h0=0.002, h1=h * M.rnd(0.9, 1.12), bulge=0.006, root=0.62, flat=0.46,
+                    sharp=1.8, m=9, tone=M.rnd(-0.15, 0.30))
+    M.clump((180, 60), (176, 18), 0.0300, h0=0.002, h1=0.040, bulge=0.006, root=0.7, sharp=1.8, tone=0.2)
+    M.clump((176, 80), (188, 48), 0.0300, h0=0.002, h1=0.056, bulge=0.006, root=0.7, sharp=1.8)
+    M.clump((-8, 84), (24, 74), 0.0280, h0=0.004, h1=0.046, bulge=0.004, root=0.7, sharp=1.8, tone=0.2)
     # fringe over the band
     for lon0, lon1, la, w, h in ((-54, -70, 8, 0.0215, 0.030), (-36, -47, 3, 0.0215, 0.024), (-15, -23, 12, 0.0220, 0.024),
                                  (5, 3, 1, 0.0205, 0.021), (24, 30, 10, 0.0215, 0.024), (44, 55, 4, 0.0215, 0.028)):
-        M.clump((lon0 * 0.7, 64), (lon1, la), w, h0=0.006, h1=h, bulge=0.014, m=9, tone=0.18 if lon0 in (-36, 24) else 0.0, flat=0.46)
+        M.clump((lon0 * 0.8, 72), (lon1, la), w, h0=0.004, h1=h, bulge=0.014, m=10, tone=0.18 if lon0 in (-36, 24) else 0.0, flat=0.46)
 
 
 def _hair_swept(M, headband):
-    M.cap(_FULL, lambda lon, lat: 0.0095 + 0.003 * _sst(20, 60, lat))
+    M.cap(_FULL, lambda lon, lat: 0.0060)
     # pulled back to the tail
     for s in (1, -1):
-        for lon, lat, w in ((66, 6, 0.0150), (76, -4, 0.0140), (90, 10, 0.0170), (106, 2, 0.0170), (122, -18, 0.0180), (144, -34, 0.0190), (60, 26, 0.0200), (56, 50, 0.0220)):
-            M.clump((s * lon, lat), (s * 172, 26 + lat * 0.25), w, h0=0.002, h1=0.010, bulge=0.004, root=0.60, m=9, sharp=3.0, flat=0.34,
-                    tone=0.15 if lon in (66, 90, 122, 56) else -0.1)
+        for lon, lat, w in ((66, 2, 0.0150), (76, -12, 0.0140), (90, 0, 0.0160), (104, -6, 0.0170), (122, -22, 0.0180), (144, -34, 0.0190), (62, 22, 0.0200), (68, 38, 0.0210)):
+            M.clump((s * lon, lat), (s * 172, 26 + lat * 0.25), w, h0=0.002, h1=0.010, bulge=0.006, root=0.60, m=9, sharp=3.0, flat=0.34,
+                    tone=0.15 if lon in (66, 90, 122, 68) else -0.1)
         M.clump((s * 58, 34), (s * 58, -52), 0.0125, h0=0.004, h1=0.007, bulge=0.005, m=10, curl=s * 3)       # lock in front of the ear
-        M.clump((s * 66, 24), (s * 68, -30), 0.0110, h0=0.002, h1=0.005, bulge=0.002, tone=-0.2)
+        M.clump((s * 66, 24), (s * 68, -34), 0.0110, h0=0.002, h1=0.005, bulge=0.002, tone=-0.2)
+    # over the crown to the tail
+    for k, lon in enumerate((-66, -46, -30, -14, 4, 22, 42, 62)):
+        M.clump((lon, 44 + 0.10 * abs(lon - 4)), (180 - lon * 0.10, 36), 0.0215, h0=0.001, h1=0.010, bulge=0.012, m=11, root=0.62, sharp=4.0, flat=0.40,
+                arc=True, tone=0.14 if k % 2 else -0.08)
     # fringe from the parting on the left across the forehead
     for a, b, w, h, cu in (((-22, 64), (66, 4), 0.0230, 0.013, 6), ((-24, 58), (50, -4), 0.0220, 0.012, 4), ((-26, 52), (31, -3), 0.0215, 0.011, 2),
                            ((-28, 48), (9, 2), 0.0200, 0.010, 0), ((-30, 64), (-68, 0), 0.0220, 0.013, -4), ((-30, 54), (-50, -4), 0.0205, 0.011, -4),
                            ((-30, 46), (-24, 10), 0.0140, 0.009, 0)):
-        M.clump(a, b, w, h0=0.007, h1=h, bulge=0.010, m=9, curl=cu, tone=0.15 if w in (0.0230, 0.0215, 0.0205) else -0.05)
-    for lon0, lon1 in ((-24, 74), (-20, 104), (-18, 134), (-30, -84), (-34, -112), (-34, -140)):
-        M.clump((lon0, 74), (lon1, 34), 0.0260, h0=0.008, h1=0.012, bulge=0.008, m=9)
-    # the tail
+        M.clump(a, b, w, h0=0.004, h1=h, bulge=0.013, m=9, curl=cu, tone=0.15 if w in (0.0230, 0.0215, 0.0205) else -0.05)
+    # the tail: a swinging bundle that ends in three tips
     tie = _hull(180, 30, 0.012)[0]
-    M.put(_ell(0.0150, 0.0110, 0.0150, 14, 8, _col(M.lo, 0.6), "tie"), M.H, "mane", pos=tie, hpr=Vec3(0, 25, 0))
-    for dx, dz, w, ln in ((0.000, 0.004, 0.0230, 1.0), (0.012, 0.0, 0.0180, 0.86), (-0.012, 0.0, 0.0180, 0.90), (0.005, -0.006, 0.0180, 0.72), (-0.006, 0.010, 0.0170, 0.78)):
-        q = tie + Vec3(dx * 0.4, -0.004, dz * 0.5)
-        M.free([q, q + Vec3(dx * 0.9, -0.030, 0.014 + dz), q + Vec3(dx * 1.8, -0.052 * ln, -0.018 * ln + dz), q + Vec3(dx * 2.0, -0.058 * ln, -0.062 * ln),
-                q + Vec3(dx * 1.6, -0.046 * ln, -0.105 * ln)], Vec3(0, -0.9, 0.45), w, flat=0.6, root=0.45, tone=0.15 if dx == 0 else -0.05, m=10)
+    M.put(_ell(0.0150, 0.0110, 0.0150, 14, 8, (0.93, 0.93, 0.95, 1.0), "tie"), M.H, "mane", pos=tie, hpr=Vec3(0, 25, 0))
+    for dx, dz, w, ln in ((0.000, 0.002, 0.0260, 1.0), (0.015, 0.0, 0.0220, 0.84), (-0.015, 0.0, 0.0220, 0.92), (0.004, -0.010, 0.0240, 0.74), (-0.006, 0.012, 0.0220, 0.80)):
+        q = tie + Vec3(dx * 0.3, -0.004, dz * 0.5)
+        M.free([q, q + Vec3(dx * 0.8, -0.028, 0.016 + dz), q + Vec3(dx * 1.7, -0.056 * ln, -0.008 * ln + dz), q + Vec3(dx * 1.8 + 0.004, -0.068 * ln, -0.060 * ln),
+                q + Vec3(dx * 1.4 + 0.010, -0.080 * ln, -0.120 * ln)], Vec3(0, -0.9, 0.45), w, flat=0.55, root=0.36, sharp=2.6, tone=0.15 if dx == 0 else -0.05, m=11)
 
 
 def _hair_quiff(M, headband):
-    shaved = _mulc(M.mid, (0.50, 0.42, 0.42))
-    M.cap(((0, 36), (30, 34), (46, 26), (58, 10), (68, -8), (76, -12), (84, -4), (94, 5), (104, 3), (116, -10), (134, -28), (180, -36)),
-          lambda lon, lat: _lerp(0.0028, 0.0110, _sst(26, 40, lat)), side=shaved)
-    # swept up from the forehead and back, leaning to one side
-    for lat0, w, h, lons in ((33, 0.0235, 0.050, (-44, -22, 2, 26, 47)), (50, 0.0250, 0.050, (-56, -20, 16, 50)), (66, 0.0260, 0.040, (-60, 0, 60))):
-        for lon in lons:
-            k = 1.0 - abs(lon) / 150.0
-            M.clump((lon, lat0), (lon * 1.35 + 14, min(84.0, lat0 + 34 * k)), w * M.rnd(0.92, 1.08), h0=0.002, h1=h * k * M.rnd(0.85, 1.15),
-                    bulge=0.012 * k, m=9, root=0.62, tone=M.rnd(-0.1, 0.35), sharp=1.8, flat=0.5)
-    M.ring((72, 98, 124, 152, 180, -72, -98, -124, -152), 46, -18, 6, 0.0250, 0.016, bulge=0.004, root=0.85, sharp=1.7)
-    M.ring((40, 85, 130, 175, -40, -85, -130), 70, -20, 6, 0.0270, 0.024, bulge=0.005, root=0.85, sharp=1.7)
+    shaved = (0.30, 0.19, 0.12, 1.0)
+    M.cap(((0, 30), (28, 29), (44, 24), (57, 9), (66, -12), (75, -18), (85, -11), (94, -8), (103, -12), (114, -24), (134, -34), (180, -38)),
+          lambda lon, lat: _lerp(0.0028, 0.0080, _sst(26, 40, lat)), side=shaved)
+    # swept up from the forehead and over to one side
+    for lon0, lat0, lon1, lat1, w, h in (
+            (-46, 30, -66, 60, 0.0215, 0.030), (-30, 28, -34, 66, 0.0235, 0.046), (-12, 27, 6, 66, 0.0240, 0.056), (8, 27, 38, 62, 0.0240, 0.058),
+            (28, 28, 62, 52, 0.0230, 0.048), (46, 30, 78, 40, 0.0210, 0.034),
+            (-44, 48, -70, 74, 0.0250, 0.036), (-14, 46, 20, 82, 0.0270, 0.054), (18, 46, 70, 70, 0.0270, 0.052), (48, 46, 92, 50, 0.0250, 0.040),
+            (-60, 66, -120, 70, 0.0270, 0.034), (10, 66, 120, 76, 0.0280, 0.046), (60, 62, 108, 56, 0.0270, 0.040)):
+        M.clump((lon0, lat0), (lon1, lat1), w, h0=0.000, h1=h, bulge=0.012, m=10, root=0.36, tone=M.rnd(-0.1, 0.35), sharp=1.8, flat=0.5)
+    # longer hair over the shaved sides and back
+    for lon, lat1, w in ((74, 26, 0.0240), (98, 22, 0.0260), (124, 20, 0.0270), (150, 18, 0.0270), (-74, 26, 0.0240), (-98, 22, 0.0260), (-124, 20, 0.0270), (-150, 18, 0.0270), (180, 16, 0.0280)):
+        M.clump((lon * 0.92, 74), (lon + M.rnd(-4, 8), lat1), w, h0=0.004, h1=0.018, bulge=0.012, m=9, root=0.60, tone=M.rnd(-0.1, 0.3), sharp=2.0)
 
 
 def _hair_curtain(M, headband):
-    M.cap(_BOB, lambda lon, lat: 0.0110 + 0.003 * _sst(20, 60, lat))
-    # long curtains from the middle parting
+    M.cap(_BOB, lambda lon, lat: 0.0060)
     for s in (1, -1):
-        for a, b, w, h, cu in (((3, 58), (42, -14), 0.0215, 0.011, 7), ((4, 64), (54, -40), 0.0230, 0.012, 9), ((5, 70), (68, -58), 0.0240, 0.013, 9),
-                               ((3, 50), (26, 6), 0.0160, 0.009, 5)):
-            M.clump((s * a[0], a[1]), (s * b[0], b[1]), w, h0=0.007, h1=h, bulge=0.012, m=10, curl=s * cu, tone=0.18 if w in (0.0230, 0.0160) else -0.05)
-        for lon, la, w in ((66, -56, 0.0200), (82, -62, 0.0230), (100, -60, 0.0230), (118, -66, 0.0230), (137, -66, 0.0235), (157, -70, 0.0235)):
-            M.clump((s * lon, 40), (s * (lon - 3), la), w, h0=0.006, h1=0.008, bulge=0.012, m=10, tone=0.15 if lon in (66, 100, 137) else -0.1, sharp=2.6)
-        for lon in (70, 105, 140):
-            M.clump((s * lon * 0.7, 78), (s * lon, 0), 0.0270, h0=0.008, h1=0.013, bulge=0.010)
-    M.clump((180, 40), (180, -70), 0.0235, h0=0.006, h1=0.008, bulge=0.012, m=10, sharp=2.6)
-    M.clump((180, 80), (180, 0), 0.0270, h0=0.008, h1=0.013, bulge=0.010)
+        for lon, la in ((75, -52), (93, -54), (112, -56), (131, -58), (150, -60), (169, -62)):             # darker layer underneath
+            M.clump((s * lon, 30), (s * lon, la), 0.0200, h0=0.003, h1=0.004, bulge=0.003, m=8, tone=-0.6, sharp=3.0)
+        # long curtains leave the middle parting one behind the other
+        for a, b, w, h, cu, tone in (((3, 46), (24, 8), 0.0150, 0.009, 5, 0.25), ((3, 54), (41, -14), 0.0215, 0.011, 7, 0.0), ((4, 63), (54, -40), 0.0235, 0.012, 8, 0.2),
+                                     ((6, 72), (68, -58), 0.0245, 0.013, 6, -0.05), ((10, 81), (84, -64), 0.0255, 0.013, 3, 0.15), ((40, 87), (102, -62), 0.0260, 0.013, 0, -0.08),
+                                     ((110, 87), (121, -68), 0.0260, 0.013, 0, 0.15), ((150, 83), (141, -68), 0.0265, 0.013, 0, -0.05), ((168, 78), (161, -72), 0.0260, 0.013, 0, 0.12)):
+            M.clump((s * a[0], a[1]), (s * b[0], b[1]), w, h0=0.003, h1=h, bulge=0.014, m=12, curl=s * cu, root=0.5, tone=tone, sharp=2.4)
+    M.clump((180, 74), (180, -74), 0.0260, h0=0.003, h1=0.013, bulge=0.014, m=12, root=0.5, tone=-0.05, sharp=2.4)
 
 
 _HAIR = {"spiky": (_hair_spiky, 11), "swept": (_hair_swept, 19), "quiff": (_hair_quiff, 23), "curtain": (_hair_curtain, 31)}
@@ -520,12 +555,14 @@ def build_head(body, P, headband, style, scale):
     st = STYLES[style]
     look = body.head.attachNewNode("look")
     look.setScale(*scale)
+    look.setZ(-0.005)
     skin, hair = _mulc(P["tone"], GREY), P["hair"]
     tex = boot.cached_texture("face_" + style, (skin, hair), lambda: _paint_face(st, skin, hair))
     for n in body._rigid(("face", style), look, lambda r: _model_face(body._put, r, st)):
         n.setTexture(tex)
     if style != "curtain":                                         # hidden under the hair
-        body._rigid(("ears", style), look, lambda r: _model_ears(body._put, r, st))
+        for n in body._rigid(("ears", style), look, lambda r: _model_ears(body._put, r, st)):
+            n.setShaderInput("u_shadow_on", 0.0)
     fn, seed = _HAIR[style]
     body._rigid(("hair", style, hair, bool(headband)), look, lambda r: fn(_Mane(body._put, r, hair, seed), headband))
     if headband:

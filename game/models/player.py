@@ -521,7 +521,7 @@ class PlayerBody:
         B = self._bend
         shirt, acc = P["shirt"], P["accent"]
         band2 = shirt if _cdist(shirt, acc) > 0.25 else P["shirt_dark"]
-        self._soft("neck", self.neck, "skin", [B["head"].half, B["head"].full], self._model_neck)
+        self._soft("neck", self.neck, "skin", [B["head"].half, B["head"].full], self._model_neck).setShaderInput("u_shadow_on", 0.0)
         for side, sx in (("R", 1), ("L", -1)):
             sh, el, wr, th, kn, ft = (d[side] for d in (self.sh, self.el, self.wr, self.thigh, self.shin, self.foot))
             be, bw, bk, bf = (B[k + side] for k in ("el", "wr", "knee", "foot"))
@@ -669,13 +669,13 @@ class PlayerBody:
 
     def _model_neck(self, soft):
         secs = [(-0.045, 0.072, 0.060, 0.0, -0.008), (-0.012, 0.0580, 0.0535, 0.0, -0.008),
-                (0.020, 0.0480, 0.0475, 0.0, -0.009), (0.055, 0.0440, 0.0450, 0.0, -0.011),
-                (0.100, 0.0425, 0.0440, 0.0, -0.013), (0.150, 0.0400, 0.0420, 0.0, -0.014)]
+                (0.020, 0.0470, 0.0470, 0.0, -0.009), (0.055, 0.0425, 0.0440, 0.0, -0.011),
+                (0.100, 0.0415, 0.0430, 0.0, -0.013), (0.150, 0.0395, 0.0420, 0.0, -0.014)]
         prof = _Prof(secs)
 
         def col(a, z, p, u, v):                                        # drawn shadow of the chin, soft edge
             f = max(0.0, math.sin(a))
-            k = 1.0 - 0.20 * _sst(0.018, 0.050, z + 0.020 * f) * (0.35 + 0.65 * f) - 0.12 * _sst(0.010, -0.03, z)
+            k = 1.0 - 0.24 * _sst(0.012, 0.044, z + 0.024 * f) * (0.35 + 0.65 * f) - 0.12 * _sst(0.010, -0.03, z)
             return _mulc(NEUTRAL, (k, k * (0.80 + 0.20 * k), k * (0.80 + 0.20 * k)))
         prof.surf().mesh(lambda u, v: (TAU * u, _lerp(-0.045, 0.150, v)), 26, 13, col, "neck",
                          wrap=True, soft=soft, w=lambda a, z: _span(z - 0.065, 0.075, 0.080))
