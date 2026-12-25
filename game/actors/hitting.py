@@ -104,10 +104,12 @@ class Hitting:
             lx, ly = (p.x - x) * s, (p.y - y) * s
             fit = only or shots.clip_for(kind, 2.2 if air else p.z, lx, air)
             step = lunge * min(dt, 0.4)
+            away = math.hypot(lx, ly) - step
             for clip in (fit,) if cur is None or cur == fit or only else (fit, cur):
                 off = self.contact_off[clip]
                 bx, by, bz, r, flat = REACH_BALL[clip]
-                far = max(0.0, math.hypot(math.hypot(lx - bx, ly - by) - step, (p.z - z - bz) * flat) - r)
+                far = max(0.0, math.hypot(math.hypot(lx - bx, ly - by) - step, (p.z - z - bz) * flat) - r,
+                          away - self.reach(a, clip) - C.FULL_STRETCH)
                 cost = (2.0 * far + 0.3 * max(0.0, math.hypot(lx - off.x, ly - off.y) - step) + 0.4 * abs(p.z - z - off.z)
                         + 0.6 * dt + (0.2 if cur is not None and clip != cur else 0.0))
                 if cost < least:
@@ -380,7 +382,7 @@ class Hitting:
             return True
         if kind == "smash" and a.stamina < C.COST["smash"]:
             kind = "clear"
-        m = self._meeting(a, kind, tmin=C.AI_MIN_SWING)
+        m = self._meeting(a, kind, tmin=C.MIN_SWING)
         if m is not None:
             clip = m[1]
         else:
@@ -472,7 +474,6 @@ class Hitting:
         """Decide when and with which stroke racket and shuttle meet.  Returns whether they can."""
         g = self.g
         c = a.char
-        human = a is g.player
         left = c.clip.contact - c.clip_t
         if pend["missed"]:
             return False
@@ -486,7 +487,7 @@ class Hitting:
         if left < -0.5 * dt:
             return False
         # a late swing takes a short backswing, but it always needs some time
-        m = self._meeting(a, pend["kind"], pend["clip"], min(C.MIN_SWING if human else C.AI_MIN_SWING, max(dt, left / C.SWING_RATE)))
+        m = self._meeting(a, pend["kind"], pend["clip"], min(C.MIN_SWING, max(dt, left / C.SWING_RATE)))
         if m is None or m[2] > C.STRETCH + 1.5:
             return False
         eta, clip, far = m
@@ -498,6 +499,9 @@ class Hitting:
             return True                         # not in reach yet: decide when the whip begins
         if min(left, eta) <= C.WHIP_TIME + 0.5 * dt:
             pend["fixed"], pend["shot"] = True, g.shot_id
+            if far > C.STRETCH:                 # it is going past: swing at the air rather than pretend
+                pend["missed"] = True
+                return False
             pend["due"] = eta < 0.5 * dt
         return True
 

@@ -36,10 +36,10 @@ CHARGE_EXTRA = 6.0           # extra stamina at full charge
 # ---------------------------------------------------------------- hitting
 REACH = 1.30                 # body-zone radius
 CONTACT_R = 0.95             # radius around the clip's real contact point
+FULL_STRETCH = 0.35          # m: a stretched stroke reaches this far beyond the body zone
 STRETCH = 0.10               # m: a shuttle this far out of reach (see REACH_BALL in hitting.py) is still worth trying
 HIT_GAP = 0.30               # m: the shuttle is hit when racket head and shuttle really are this close
-MIN_SWING = 0.12             # s: even the shortest reflex swing of the human takes this long ...
-AI_MIN_SWING = 0.085         # ... and of the computer (its reaction time comes on top)
+MIN_SWING = 0.085            # s: even the shortest reflex swing takes this long
 SWING_RATE = 1.35            # fastest playing speed of a swing; what is left is cut from the backswing
 LATE_FRAMES = 3              # racket and shuttle may still find each other this many frames after the ideal moment
 SWING_WAIT = 0.8             # computer: a swing with no shuttle on its way expires after this long
