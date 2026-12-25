@@ -452,10 +452,12 @@ class AIController:
             # heavy charged / jump smash: high forced-error pressure -> decisive winner!
             smash_pressure = min(0.42, 0.03 + 0.36 * (pw ** 1.45) + (0.05 if (self.in_jump_smash and pw >= 0.60) else 0.0))
             p_err += smash_pressure * (1.15 - 0.35 * anticip)
+        doubles = getattr(w, "doubles", False)
+        if doubles and self.me.team == "A":
+            p_err *= C.DOUBLES_ERRORS
         p_err = min(0.88, p_err)
         if random.random() < p_err:
             self.fault = "net" if random.random() < (0.52 if self.in_smash else 0.45) else "out"
-        doubles = getattr(w, "doubles", False)
         if doubles:
             # doubles: hit into the space between / away from both opponents
             opps = [_L(o.pos, self.me.side) for o in self._opponents(w)]

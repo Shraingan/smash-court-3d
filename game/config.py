@@ -73,6 +73,7 @@ LAND_LAG = 0.14              # seconds of reduced speed after landing
 ASSIST = {"第三人称": dict(range=0.75, speed=1.7, blend=0.18, reach=0.0, lunge=2.9),
           "第一人称": dict(range=1.55, speed=3.0, blend=0.42, reach=0.22, lunge=3.6)}
 AI_LUNGE = 2.7               # same final adjusting step for the computer players
+DOUBLES_ERRORS = 0.50        # doubles: share of their singles errors the opponents make (sets the balance)
 
 # ---------------------------------------------------------------- dive
 DIVE_BURST = 7.4             # initial horizontal lunge speed (m/s)
