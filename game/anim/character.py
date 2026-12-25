@@ -484,7 +484,8 @@ class Character(PlayerBody):
             w = 1.0 - _ss(0.0, 0.16, eta) if coming else self._fix_w * math.exp(-dt * 9.0)
         else:
             eta = max(0.0, -t) / max(0.1, self.clip_speed)
-            w = _ss(-0.12, 0.0, t) if coming else 1.0 - _ss(0.02, 0.18, t)
+            # no longer led (played, or given up during the whip): only fade out from what is applied now
+            w = _ss(-0.12, 0.0, t) if coming else min(self._fix_w, 1.0 - _ss(0.02, 0.18, t))
         if coming:
             self._reach += (self._reach_tgt - self._reach) * min(1.0, max(dt * 24.0, dt / (eta + dt + 1e-6)))
             if w > 0.002:

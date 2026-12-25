@@ -390,6 +390,80 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class Contact(unittest.TestCase):
+    """The shuttle is only hit when the strings are really there, and the arm never jumps to get there."""
+
+    setUp, tearDown, step, incoming = Feel.setUp, Feel.tearDown, Feel.step, Feel.incoming
+
+    @classmethod
+    def setUpClass(cls):
+        cls.g = game()
+
+    def play(self, kind, offset=(0, 0), **shot):
+        """Incoming shuttle, standing `offset` away from the right spot.  Distance of the racket head's path to the
+        shuttle at contact, None if it was not hit."""
+        g, p = self.g, self.g.player
+        g.start_match()
+        g.state, g.serve_flag, g.hitting.pending_serve = "rally", False, None
+        p.char.clip = None
+        self.incoming(**shot)
+        stand = p.pos + Vec3(*offset, 0)
+        launch, at = g.flight.launch, []
+        g.flight.launch = lambda a, s, q, v, **k: (at.append(Vec3(q)), launch(a, s, q, v, **k))
+        old = None
+        try:
+            for _ in range(200):
+                if p.pending is None:
+                    p.pos, p.vel = Vec3(stand), Vec3(0, 0, 0)
+                    if g.movement.spot is not None and g.movement.spot["t"] - g.sim_time < 0.3 and not p.intent:
+                        g.on_shot(kind)
+                g.taskMgr.step()
+                head = p.char.sweet.getPos(g.render)
+                if at:
+                    d = head - old
+                    f = max(0.0, min(1.0, (at[0] - old).dot(d) / max(1e-9, d.lengthSquared())))
+                    return (old + d * f - at[0]).length() if g.last_hitter is p else None
+                if g.state != "rally":
+                    return None
+                old = head
+        finally:
+            del g.flight.launch
+        return None
+
+    def test_racket_goes_through_the_shuttle(self):
+        for kind, shot in (("clear", {}), ("smash", {}), ("drop", {}),
+                           ("drive", dict(shot="drive", target=(0.6, -5.0), start=(0, 3.0, 1.5))),
+                           ("clear", dict(shot="net", target=(0.8, -1.2), start=(0.5, 1.2, 1.0)))):
+            for offset in ((0, 0), (0.45, 0.2), (-0.4, -0.3)):
+                with self.subTest(kind=kind, offset=offset, **shot):
+                    gap = self.play(kind, offset, **shot)
+                    self.assertIsNotNone(gap, "not hit")
+                    self.assertLess(gap, 0.15)
+
+    def test_out_of_reach_is_a_miss(self):
+        for offset in ((3.2, 0), (-3.2, 0), (0, 3.2)):
+            with self.subTest(offset=offset):
+                self.assertIsNone(self.play("clear", offset))
+
+    def test_arm_never_jumps_when_the_shuttle_is_given_up(self):
+        """The game stops leading the racket during the whip (net cord, out of reach): the arm swings on smoothly."""
+        c = self.g.player.char
+        for name in ("bh_lift", "net", "lift", "drive", "clear"):
+            for stop in (0.07, 0.05, 0.03):
+                with self.subTest(clip=name, stop=stop):
+                    self.step(1)
+                    c.play(name)
+                    old, worst = None, 0.0
+                    while c.clip is not None and c.clip_t < c.clip.contact + 0.1:
+                        if c.clip.contact - c.clip_t > stop:
+                            c.reach_for(Vec3(0.7, 0.5, 0.4))
+                        c.update(1 / 75.0, Vec3(0, 0, 0))
+                        w = c.wr["R"].getPos(c.root)
+                        worst = max(worst, (w - old).length() if old is not None else 0.0)
+                        old = w
+                    self.assertLess(worst, 0.36)
+
+
 class Partner(unittest.TestCase):
     """Doubles: every shuttle has somebody who goes for it, whatever the human does."""
 
