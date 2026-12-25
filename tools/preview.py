@@ -1,6 +1,6 @@
 """Offscreen close-up sheets for modelling / animation / HUD work (no window, no clock).
 
-    python tools/preview.py <out_dir> [stance|prep|body|racket|shuttle|arena|crowd|hud ...]
+    python tools/preview.py <out_dir> [stance|prep|body|face|racket|shuttle|arena|crowd|hud ...]
 
 Every name writes one tiled PNG <out_dir>/<name>.png; without names all are rendered."""
 import os
@@ -119,6 +119,33 @@ def do_body():
     sheet("body", imgs, 4)
 
 
+def do_face():
+    """heads of all four players (columns): front, 3/4, side, from the menu / replay distance; hall hidden"""
+    g.arena.hall.hide()
+    g.setBackgroundColor(0.30, 0.31, 0.36, 1)
+    rows = [[], [], [], []]
+    for a in (g.player, g.mate, g.ai, g.ai2):
+        c = a.char
+        c.clip = None
+        c.root.show()
+        for b in (g.player, g.mate, g.ai, g.ai2):
+            b.char.root.setPos(0, -3.5 if b is a else 200, 0)
+        c.root.setH(0)
+        c.look_target = Vec3(0, 6.0, 1.6)
+        for _ in range(60):
+            c.set_readiness(0.0)
+            c.set_prep(None, 0.0)
+            c.update(DT, Vec3(0, 0, 0))
+        h = c.head.getPos(g.render) + Vec3(0, 0, 0.10)
+        for row, (d, fov) in zip(rows, (((0, 1.0, 0.02), 34), ((0.72, 0.72, 0.04), 34), ((1.0, 0.05, 0.0), 34),
+                                        ((0.9, 2.6, 0.25), 34))):
+            look(tuple(h + Vec3(*d)), tuple(h), fov)
+            row.append(shoot(CELL))
+    g.setBackgroundColor(0.02, 0.025, 0.04, 1)
+    g.arena.hall.show()
+    sheet("face", sum(rows, []), 4)
+
+
 def _part(name, node, dists):
     p = node.getPos(g.render)
     imgs = []
@@ -211,7 +238,7 @@ def do_hud():
     sheet("hud", imgs, 2)
 
 
-ALL = ["stance", "prep", "body", "racket", "shuttle", "arena", "crowd", "hud"]
+ALL = ["stance", "prep", "body", "face", "racket", "shuttle", "arena", "crowd", "hud"]
 names = sys.argv[2:] or ALL
 if names != ["hud"]:
     studio()
