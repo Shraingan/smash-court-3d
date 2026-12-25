@@ -8,7 +8,8 @@ Every frame the pose is composed in layers:
     3. footwork  planted steps (footwork.py) drive hips, torso counter-rotation, arm swing, bounce
     4. air       crouch, take-off, scissor legs and landing of an independent jump
     5. gaze      the head tracks the shuttle in world space, whatever the torso does
-    6. IK        legs reach the planted feet, arms reach the hand targets
+    6. contact   around the hit hand, trunk and hips are corrected so that the strings meet the shuttle
+    7. IK        legs reach the planted feet, arms reach the hand targets
 
 The game drives it through: play / release, set_readiness, set_prep, split_step, set_air, look_target."""
 import math
@@ -17,13 +18,17 @@ from ..models.player import PlayerBody
 from .clips import CLIPS, blend, flatten, sample_clip, smooth, unflatten
 from .footwork import STANCE_X, Footwork
 from .poses import READY, RECEIVE
-from .skeleton import ANKLE_H, FORE, HIP_H, SHIN, THIGH, UPPER, _norm, basis_quat, two_bone
+from .skeleton import ANKLE_H, FORE, HIP_H, SHIN, SHOULDER, THIGH, UPPER, _norm, basis_quat, two_bone
 from .stances import CARRY, PREP
 
 # momentum carried through a transition is capped per channel (m/s, deg/s)
 _VEL_LIM = [7.0] * 27 + [320.0] * 12 + [2.0, 2.0, 320.0, 320.0]
 
+ARM = 0.985 * (UPPER + FORE)
 SWIVEL = 24.0          # rad/s: fastest elbow swing around the shoulder-hand axis
+HIP_SHIFT = 0.42       # m: how far the hips may move sideways / forward to help the racket reach the shuttle
+LEAN = 24.0            # deg: ... and how far the trunk may lean for it
+STRETCH = 0.95         # m: largest correction of the racket head
 LUNGES = ("lift", "net", "bh_lift")          # racket-foot lunge lands with the stroke
 EMOTES = ("cheer", "sad")
 SERVES = ("serve_high", "serve_short")
@@ -102,8 +107,13 @@ class Character(PlayerBody):
         self._back_side = 1.0
         self._swing_dir = {}           # joint -> current elbow / knee direction, swivels at a limited rate
         self._pose_dt = 0.0
-        self._reach = Vec3(0, 0, 0)    # racket correction toward the shuttle (world)
+        # contact layer (see _meet): corrections of the racket head, metres
+        self._reach = Vec3(0, 0, 0)    # smoothed offset of the shuttle from the clip's contact point (world)
         self._reach_tgt = None
+        self._reach_eta = None         # dive only: seconds until the shuttle is played
+        self._pull = Vec3(0, 0, 0)     # correction applied last frame (body space)
+        self._carry = Vec3(0, 0, 0)    # rest of an earlier correction, fading out
+        self._meet_clip = None
         # jump layer
         self._air = None               # (height, vertical speed, take-off speed) while airborne
         self._crouch = 0.0
@@ -117,7 +127,7 @@ class Character(PlayerBody):
         """Start clip `name`.  With hold=True the swing pauses in its loaded position
         (Clip.hold_at) until release() is called."""
         self.clip = CLIPS[name]
-        self._reach_tgt = None
+        self._reach_tgt = self._reach_eta = None
         self._inertia(self.clip.blend_in)
         self.clip_t = 0.0
         self.clip_speed = speed
@@ -128,16 +138,19 @@ class Character(PlayerBody):
         """Let a held swing go: it whips through from the loaded pose."""
         self.holding = False
 
-    def reach_for(self, offset):
-        """World-space correction that brings the racket head onto the shuttle around contact."""
-        self._reach_tgt = Vec3(_clamp(offset.x, -0.45, 0.45), _clamp(offset.y, -0.45, 0.45),
-                               _clamp(offset.z, -0.55, 0.40))
+    def reach_for(self, offset, eta=None):
+        """World-space offset of the shuttle from this clip's contact point: around contact the racket head
+        is led through the shuttle.  eta (dive only): seconds until then, whatever the clip's own timing."""
+        o = Vec3(offset)
+        if o.length() > STRETCH:
+            o *= STRETCH / o.length()
+        self._reach_tgt, self._reach_eta = o, eta
 
-    def skip_to(self, t):
-        """Jump forward inside the current clip (contact came early); the gap is blended inertially."""
+    def skip_to(self, t, blend_in=0.05):
+        """Jump forward inside the current clip (a short, late swing); the gap is blended inertially."""
         if self.clip is not None and self.clip_t < t:
             if t - self.clip_t > 0.02:
-                self._inertia(0.05)
+                self._inertia(blend_in)
             self.clip_t = t
 
     def set_readiness(self, r, receive=False):
@@ -252,7 +265,7 @@ class Character(PlayerBody):
         free = self.clip is not None and self.clip.no_loco      # dive: the clip owns the whole body
         self._body_layers(p, lv, dt, heading, free)
         self._gaze(p, dt, free)
-        self._meet(p, dt, heading)
+        self._meet(p, base, dt, heading)
         self.pose = p
         self._pose_dt = dt * max(1.0, self.clip_speed if self.clip else 1.0)
         self.apply_pose(p)
@@ -439,29 +452,91 @@ class Character(PlayerBody):
             p["spine"] += Vec3(0, (6.0 - 11.0 * s) * k, 0)
             p["chest"] += Vec3(0, (5.0 - 10.0 * s) * k, 0)
 
-    def _meet(self, p, dt, heading):
-        """Racket hand (and a bit of the trunk) goes to where the shuttle really is at contact."""
+    def _meet(self, p, base, dt, heading):
+        """Lead the racket head through the shuttle.
+
+        Lean, footwork and blending move the racket away from where the bare clip has it at contact, so the
+        correction is measured on the finished pose: the closer the contact, the more the head follows the
+        path of the bare clip, shifted to go exactly through the shuttle."""
         c = self.clip
-        if c is None or self._reach_tgt is None or c.contact > 9.0:
-            self._reach *= max(0.0, 1.0 - dt * 12.0)
-        else:
-            self._reach += (self._reach_tgt - self._reach) * min(1.0, dt * 24.0)
-        if c is None or c.contact > 9.0 or self._reach.lengthSquared() < 1e-5:
-            return
-        t = self.clip_t - c.contact
-        w = _ss(-0.13, -0.02, t) * (1.0 - _ss(0.02, 0.16, t))
-        if w < 0.01:
-            return
-        a = math.radians(-heading)
-        r = self._reach
-        d = Vec3(r.x * math.cos(a) - r.y * math.sin(a), r.x * math.sin(a) + r.y * math.cos(a), r.z) * w
-        # lower or lean the body for part of it, the arm does the rest
-        p["drop"] = _clamp(p["drop"] - 0.35 * d.z, -0.03, 0.6)
-        p["hp"] = Vec3(p["hp"]) + Vec3(0.25 * d.x, 0.25 * d.y, 0)
-        d = Vec3(d.x * 0.75, d.y * 0.75, d.z * 0.65)
-        torso = self._torso_quat(p)
-        torso.invertInPlace()
-        p["hR"] = Vec3(p["hR"]) + torso.xform(d)
+        t = 0.0
+        if c is not self._meet_clip:                  # another motion: what was applied so far fades out
+            self._meet_clip = c
+            self._reach = Vec3(self._reach_tgt or Vec3(0, 0, 0))
+            self._carry = None
+        w = 0.0
+        if c is not None and self._reach_tgt is not None and c.contact < 9.0:
+            t = self.clip_t - c.contact
+            if c.no_loco:
+                w = _ss(0.16, 0.0, self._reach_eta) if self._reach_eta is not None else 0.0
+                left = self._reach_eta or 0.0
+            else:
+                w = _ss(-0.12, 0.0, t) * (1.0 - _ss(0.02, 0.18, t))
+                left = max(0.0, -t) / max(0.1, self.clip_speed)
+            self._reach += (self._reach_tgt - self._reach) * min(1.0, max(dt * 24.0, dt / (left + dt + 1e-6)))
+        d = Vec3(0, 0, 0)
+        if w > 0.002:
+            a = math.radians(-heading)
+            r = self._reach
+            want = Vec3(r.x * math.cos(a) - r.y * math.sin(a), r.x * math.sin(a) + r.y * math.cos(a), r.z)
+            want += self._head_at(sample_clip(c, c.contact) if c.no_loco else base)
+            if c.no_loco:
+                want.z -= self._clip_jump()
+            d = (want - self._head_at(p)) * w
+        if self._carry is None:
+            self._carry = self._pull - d
+        d += self._carry
+        self._carry *= math.exp(-dt * 16.0)
+        self._pull = d
+        if d.lengthSquared() > 1e-6:
+            self._pull_head(p, d)
+
+    def _head_at(self, p):
+        """Sweet spot (body space) of the racket in pose p."""
+        self._upper(p, False)
+        return self.sweet.getPos(self.root)
+
+    def _pull_head(self, p, d):
+        """Move the racket head by d (body space): knees and hips do a part, the arm most of it, and what the
+        arm cannot reach is left to the hips and to leaning over."""
+        want = self._head_at(p) + d
+        hp0, drop0, lean = Vec3(p["hp"]), p["drop"], Vec3(0, 0, 0)
+        side = Vec3(0.25 * d.x, 0.25 * d.y, 0)
+        down = -0.35 * d.z
+        for _ in range(6):
+            m = side.length()
+            if m > HIP_SHIFT:
+                side *= HIP_SHIFT / m
+            p["hp"] = hp0 + side
+            p["drop"] = drop = _clamp(drop0 + down, min(drop0, -0.03), max(drop0, 0.62))
+            down = drop - drop0
+            r = want - self._head_at(p)
+            if r.lengthSquared() < 1.6e-5:
+                break
+            torso = self._torso_quat(p)
+            back = Quat(torso)
+            back.invertInPlace()
+            hand = Vec3(p["hR"]) + back.xform(r)
+            rel = hand - SHOULDER
+            n = rel.length()
+            if n > ARM:
+                over = rel * (1.0 - ARM / n)
+                hand -= over
+                x = torso.xform(over)
+                side += Vec3(x.x, x.y, 0) * 0.7
+                down -= x.z * 0.8
+                old = Vec3(lean)
+                lean += Vec3(x.x, x.y, 0) * 45.0
+                m = lean.length()
+                if m > LEAN:
+                    lean *= LEAN / m
+                a = math.radians(p["pelvis"][0])
+                fwd, right = old.y - lean.y, lean.x - old.x
+                p["pelvis"] = Vec3(*p["pelvis"]) + Vec3(0, fwd * math.cos(a) + right * math.sin(a),
+                                                        right * math.cos(a) - fwd * math.sin(a))
+            elif n < 0.10:
+                hand = SHOULDER + rel * (0.10 / max(1e-4, n))
+            p["hR"] = hand
 
     @staticmethod
     def _torso_quat(p):
@@ -533,6 +608,12 @@ class Character(PlayerBody):
         return want
 
     def apply_pose(self, p):
+        self._upper(p)
+        self.wr["L"].setHpr(0, 15, 0)
+        self._legs(p)
+
+    def _upper(self, p, swivel=True):
+        """Hips, trunk, arms and racket.  swivel=False: only to find out where the racket head goes."""
         jump = p["jump"] + self._clip_jump() + (self._air[0] if self._air else 0.0)
         self.jump_h = jump
         hp = Vec3(p["hp"])
@@ -542,10 +623,10 @@ class Character(PlayerBody):
         self.chest.setHpr(*tuple(p["chest"]))
         self.head.setHpr(*tuple(p["head"]))
         # arms
-        for side in ("R", "L"):
+        for side in ("R", "L") if swivel else ("R",):
             s = self.sh[side]
-            start, hand = s.getPos(), Vec3(p["h" + side])
-            q, ang, _ = two_bone(start, hand, self._swivel(side, hand - start, Vec3(p["e" + side])), UPPER, FORE)
+            start, hand, pole = s.getPos(), Vec3(p["h" + side]), Vec3(p["e" + side])
+            q, ang, _ = two_bone(start, hand, self._swivel(side, hand - start, pole) if swivel else pole, UPPER, FORE)
             s.setQuat(q)
             self.el[side].setHpr(0, ang, 0)
         # racket wrist orientation (chest space)
@@ -558,8 +639,6 @@ class Character(PlayerBody):
         x = _norm(y.cross(z))
         y = z.cross(x)
         self.wr["R"].setQuat(self.chest, basis_quat(x, y, z))
-        self.wr["L"].setHpr(0, 15, 0)
-        self._legs(p)
 
     def _legs(self, p):
         root = self.root
