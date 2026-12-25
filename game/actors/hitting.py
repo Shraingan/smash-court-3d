@@ -283,7 +283,7 @@ class Hitting:
     @staticmethod
     def _new_swing(kind, clip, charging, aim, air=False):
         return dict(kind=kind, clip=clip, charging=charging, charge=0.0, t_charge=0.0, late=False, t=0.0, eta=None,
-                    fixed=False, due=False, tries=0, missed=False, aim=aim, total=0.0, air=air)
+                    fixed=False, shot=None, due=False, tries=0, missed=False, aim=aim, total=0.0, air=air)
 
     def _too_tired(self):
         self.g.ui.flash_stamina()
@@ -475,6 +475,9 @@ class Hitting:
         if pend["missed"]:
             return False
         if pend["fixed"]:
+            if pend["shot"] != g.shot_id:       # the net has thrown it off its path
+                pend["missed"] = True
+                return False
             pend["eta"] = eta = pend["t"] - g.sim_time
             pend["due"] = eta < 0.5 * dt
             return True
@@ -492,7 +495,7 @@ class Hitting:
         if far > C.STRETCH and eta > C.WHIP_TIME + dt:
             return True                         # not in reach yet: decide when the whip begins
         if min(left, eta) <= C.WHIP_TIME + 0.5 * dt:
-            pend["fixed"] = True
+            pend["fixed"], pend["shot"] = True, g.shot_id
             pend["due"] = eta < 0.5 * dt
         return True
 
@@ -576,6 +579,7 @@ class Hitting:
         sh = g.shuttle
         pend["due"] = False
         if not self.incoming(a) or sh.pos.y * a.side <= 0.0:
+            pend["missed"] = True
             return
         p = sh.pos + sh.vel * sh.acc
         gap = (a.char.sweet.getPos(g.render) - p).length()
