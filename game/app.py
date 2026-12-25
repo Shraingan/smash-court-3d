@@ -395,7 +395,7 @@ class Game(ShowBase):
         self.brains = {}
         if doubles:
             self.ctls["B"] = AIController(diff, self.ai2)
-            self.ctls["T"] = AIController("普通" if diff == "自适应" else diff, self.mate)
+            self.ctls["T"] = AIController("队友", self.mate)
             self.brains = {"P": TeamBrain(self, "P"), "A": TeamBrain(self, "A")}
             self.ui.set_team_names("你 / 队友", "P1·P2", "电脑队", "CPU", "男子双打")
         else:

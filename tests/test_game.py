@@ -388,3 +388,92 @@ class Feel(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Partner(unittest.TestCase):
+    """Doubles: every shuttle has somebody who goes for it, whatever the human does."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.g = game()
+
+    def setUp(self):
+        g = self.g
+        random.seed(7)
+        g.settings["mode"] = "双打"
+        g.movement.key_dir = lambda: Vec3(0, 0, 0)      # hands off the keyboard
+
+    def tearDown(self):
+        self.g.settings["mode"] = "单打"
+        del self.g.movement.key_dir
+
+    def feed(self, human, mate, target, shot="clear", start=(0.5, 4.5, 2.5)):
+        """The opponents play `shot` to `target`; both of us stand where told."""
+        from game.sim import physics as PH
+        g = self.g
+        g.start_match()
+        g.state, g.serve_flag, g.hitting.pending_serve = "rally", False, None
+        g.player.pos, g.mate.pos = Vec3(*human, 0), Vec3(*mate, 0)
+        for a in g.athletes:
+            a.char.clip = None
+        g.flight.launch(g.ai, shot, Vec3(*start), PH.solve_shot(shot, start, target))
+
+    def run_until_played(self, each=None, n=300):
+        g, tried = self.g, False
+        for _ in range(n):
+            if each is not None:
+                each()
+            g.taskMgr.step()
+            tried = tried or g.mate.pending is not None or g.mate.dive is not None
+            if g.state != "rally" or g.shuttle.last == "P":
+                break
+        return tried
+
+    def test_partner_plays_when_the_human_stands_still(self):
+        # the human could reach all of them, but does not move
+        for target in ((1.8, -5.6), (0.9, -5.8), (-1.8, -5.6), (0.0, -5.0)):
+            with self.subTest(target=target):
+                self.feed((1.3, -2.6), (-1.0, -3.8), target)
+                self.assertTrue(self.run_until_played())
+                self.assertIs(self.g.last_hitter, self.g.mate)
+
+    def test_partner_covers_a_swing_that_misses(self):
+        g = self.g
+        self.feed((1.2, -4.9), (-0.9, -4.0), (1.2, -5.3))
+        for _ in range(12):
+            g.taskMgr.step()
+        self.assertIs(g.brains["P"].assignee, g.player)
+        done = []
+
+        def whiff():                                    # a real swing, but the racket never meets the shuttle
+            if g.player.pending is not None:
+                done.append(1)
+                g.hitting.cancel(g.player)
+            elif not done and g.predict_path[-1][0] - g.sim_time < 0.75:
+                g.on_shot("clear")
+        self.assertTrue(self.run_until_played(whiff))
+        self.assertTrue(done)
+        self.assertIs(g.last_hitter, g.mate)
+
+    def test_partner_leaves_the_shuttle_to_a_ready_human(self):
+        g = self.g
+        self.feed((1.2, -4.9), (-1.2, -4.0), (1.2, -5.4))
+        g.movement.update_spot()
+
+        def play():
+            sp = g.movement.spot
+            if sp is not None and g.player.intent is None and g.player.pending is None and sp["t"] - g.sim_time < 0.35:
+                g.on_shot("clear")
+        self.assertFalse(self.run_until_played(play), "the partner swung at the human's shuttle")
+        self.assertIs(g.last_hitter, g.player)
+
+    def test_partner_returns_to_a_sensible_place(self):
+        """While we attack, one is at the net and one behind; the partner fills what the human leaves open."""
+        g = self.g
+        for human in ((0.3, -2.0), (0.2, -5.0)):
+            self.feed(human, (0.0, -3.5), (0.0, -5.0))
+            brain = g.brains["P"]
+            brain.form, brain.front = "attack", None
+            y = brain.target_pos(g.mate).y
+            self.assertTrue(y < -3.8 if human[1] > -3 else y > -2.6, (human, y))
+
