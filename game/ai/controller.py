@@ -202,6 +202,8 @@ class AIController:
             return Vec3(0, 0, 0)
         if self.leaving:
             return self._goto(pos, Vec3(pos.x, pos.y, 0), dt, slow=True)
+        if self._last_ditch(w, pos):
+            return Vec3(0, 0, 0)
         if self.plan is None:
             self.plan = self._make_plan(w)
             if self.plan is None:
@@ -249,6 +251,21 @@ class AIController:
             w.ai_swing(plan["kind"], me)
         stand = plan["stand"]
         return self._goto(pos, stand, dt, slow=False)
+
+    def _last_ditch(self, w, pos):
+        """The partner never just watches a shuttle land: too late for a stroke, he throws himself at it."""
+        me = self.me
+        if ("dive" not in self.p or w.predicted_land is None or not w.predict_path or me.pending is not None
+                or me.dive is not None or me.jump is not None or self.dive_tried or me.stamina < C.COST["dive"]):
+            return False
+        left = w.predict_path[-1][0] - w.sim_time
+        land = _L(w.predicted_land, me.side)
+        dist = math.hypot(land.x - pos.x, land.y - pos.y)
+        if not (0.08 < left < 0.27 and land.y > 0.1 and 1.0 < dist < 3.3):
+            return False
+        self.dive_tried = self.swung = True
+        w.ai_dive(_L(land, me.side), me)
+        return True
 
     def _cover_point(self, w, brain, pos):
         """While the partner plays: between the formation and the spot where a missed shuttle can still be saved."""
