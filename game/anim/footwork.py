@@ -48,7 +48,7 @@ DUTY = ((1.2, 0.62), (2.6, 0.50), (4.0, 0.39), (5.4, 0.33), (7.0, 0.29))        
 
 class _Foot:
     __slots__ = ("sx", "pos", "yaw", "planted", "t", "dur", "p0", "y0", "p1", "y1", "lift", "land_t",
-                 "heel", "pitch", "z", "locked", "run")
+                 "heel", "heel0", "pitch", "z", "locked", "run")
 
     def __init__(self, sx):
         self.sx = sx
@@ -64,6 +64,7 @@ class _Foot:
         self.lift = 0.05
         self.land_t = -1.0
         self.heel = 0.0
+        self.heel0 = 0.0         # heel height at toe-off
         self.pitch = 0.0
         self.z = 0.0
         self.locked = 0.0        # while > 0 the foot stays planted (lunge / landing)
@@ -109,6 +110,7 @@ class Footwork:
         f.dur = max(0.09, dur)
         f.p0 = Vec3(f.pos)
         f.y0 = f.yaw
+        f.heel0 = f.heel
         f.p1 = Vec3(target)
         f.y1 = f.yaw + _wrap(yaw - f.yaw)
         f.lift = height
@@ -134,7 +136,7 @@ class Footwork:
         if self.airborne:                     # touch-down: both feet take the floor where they are
             self.airborne = False
             for k, f in self.feet.items():
-                f.planted, f.z, f.heel, f.pitch = True, 0.0, 0.0, 0.0
+                f.planted, f.heel = True, 0.0
                 f.land_t = self.time
                 f.locked = 0.09
             self.landed.append(("J", 3.0))
@@ -187,15 +189,15 @@ class Footwork:
             f.pos.z = 0.0
             f.yaw = f.y0 + (f.y1 - f.y0) * e
             f.z = f.lift * math.sin(math.pi * min(1.0, s ** 0.82))
-            toe_off = max(0.0, 1.0 - s / 0.45)
+            peel = _ss(0.0, 0.25, s)                 # the planted foot peels off over its toes, no jump
+            toe_off = peel * (1.0 - _ss(0.18, 0.60, s))
             strike = _ss(0.62, 0.95, s)
             f.pitch = -(16.0 + 34.0 * f.run) * toe_off + strike * (13.0 if align > 0.3 else 2.0) * max(f.run, 0.4)
-            f.heel = 0.0
+            f.heel = f.heel0 * (1.0 - peel)
             if s >= 1.0:
                 f.planted = True
                 f.land_t = self.time
                 f.z = 0.0
-                f.pitch = 0.0
                 self.landed.append((k, speed))
         # ---- lunge / timed plant
         if plant is not None:
@@ -257,7 +259,7 @@ class Footwork:
                 back = -(f.pos - root - off).dot(d) if speed > 0.4 else 0.0
                 x = _ss(0.25, 1.0, back / max(0.12, behind)) * moving
                 f.heel += (0.085 * x - f.heel) * min(1.0, dt * 22.0)
-                f.z = 0.0
+                f.z *= max(0.0, 1.0 - dt * 40.0)
                 f.pitch *= max(0.0, 1.0 - dt * 20.0)
         # ---- signals for the upper body
         span = max(0.24, 2.0 * half)
