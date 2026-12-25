@@ -35,6 +35,8 @@ class Movement:
         if g.state == "serve" and g.match.server == "P":
             vmax *= 0.5
         a.sprinting = sprint
+        if want.lengthSquared() > 0:
+            g.hitting.run_off(a)
         self.accel(a, self._assist(a, want, vmax), dt, C.ACCEL)
         if sprint:
             a.stamina = max(0.0, a.stamina - C.SPRINT_DRAIN * dt)
@@ -44,7 +46,9 @@ class Movement:
         if a.stamina < 20:
             f *= 0.84
         clip = a.char.clip
-        if clip is not None and clip.name not in EMOTES:
+        if a is self.g.player:
+            f *= self.g.hitting.run_factor(a)
+        elif clip is not None and clip.name not in EMOTES:
             f *= 0.58
         if a.land_lag > 0.0:
             f *= 0.45

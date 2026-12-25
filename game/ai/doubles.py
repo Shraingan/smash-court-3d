@@ -60,7 +60,7 @@ class TeamBrain:
                 self.assignee = self._responsibility()
             # once someone has started a swing or a dive the choice is final
             for m in self.members():
-                if m.pending is not None or m.dive is not None:
+                if m.pending is not None or m.dive is not None or g.hitting.claims(m):
                     self.assignee = m
                     self.locked = True
             self._call()

@@ -44,15 +44,22 @@ class Rules(unittest.TestCase):
         self.assertEqual(got, dict(clear="clear", drive="flat_clear", drop="drop", smash="jump_smash"))
 
 
-class World(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
+def game():
+    """One shared Game (ShowBase allows a single instance), stepped at 60 fps without drawing."""
+    if not hasattr(game, "g"):
         from game.app import Game
-        cls.g = Game()
+        game.g = Game()
         clock = ClockObject.getGlobalClock()
         clock.setMode(ClockObject.MNonRealTime)
         clock.setFrameRate(60)
-        cls.g.win.setActive(False)
+        game.g.win.setActive(False)
+    return game.g
+
+
+class World(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.g = game()
 
     def feed(self, kind):
         """Opponent plays a high shuttle to the player, who jumps and then presses `kind`."""
@@ -101,6 +108,282 @@ class World(unittest.TestCase):
                     prev[key] = (Vec3(f.pos), f.planted)
         g.settings["mode"] = "单打"
         self.assertLess(worst, 1e-4)
+
+
+class Feel(unittest.TestCase):
+    """The keyboard must answer at once: no frozen pose, the latest key wins, early presses are kept."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.g = game()
+
+    def setUp(self):
+        self.down = set()
+        self.g.controls.down = lambda *b: any(str(x) in self.down for x in b)
+        self.g.start_match()
+        self.g.state = "rally"
+        self.g.hitting.pending_serve = None
+        self.g.shuttle.last, self.g.shuttle.state = "P", "dead"
+        p = self.g.player
+        p.pos, p.char.clip = Vec3(0, -4.0, 0), None
+        self.frozen = self.longest = 0.0
+
+    def tearDown(self):
+        del self.g.controls.down
+
+    def incoming(self, shot="clear", target=(0.2, -4.6), start=(0, 4.5, 2.5)):
+        """The opponent has just played `shot`; the human already stands where it comes down."""
+        from game.sim import physics as PH
+        g = self.g
+        g.flight.launch(g.ai, shot, Vec3(*start), PH.solve_shot(shot, start, target))
+        g.movement.update_spot()
+        g.player.pos = Vec3(g.movement.spot["stand"])
+
+    def step(self, n=1, until=None):
+        """Step n frames (or until the condition holds); measures how long the swing stands still."""
+        g, c = self.g, self.g.player.char
+        for i in range(n):
+            clip, t = c.clip, c.clip_t
+            g.taskMgr.step()
+            still = clip is not None and c.clip is clip and abs(c.clip_t - t) < 1e-6
+            self.frozen = self.frozen + 1 / 60.0 if still and "k" not in self.down else 0.0
+            self.longest = max(self.longest, self.frozen)
+            if until is not None and until():
+                return i + 1
+        return n if until is None else None
+
+    def played(self):
+        return self.g.last_hitter is self.g.player
+
+    def eta(self):
+        return self.g.movement.spot["t"] - self.g.sim_time
+
+    def swinging(self):
+        return self.g.player.pending is not None
+
+    def names(self):
+        c = self.g.player.char.clip
+        return c.name if c is not None else None
+
+    def test_early_press_is_an_intent_and_never_holds(self):
+        self.incoming()
+        self.g.on_shot("clear")
+        a = self.g.player
+        self.assertIsNone(a.char.clip, "running with a loaded racket instead of normal footwork")
+        self.assertEqual(a.intent["kind"], "clear")
+        self.assertIsNotNone(self.step(200, self.played))
+        self.assertEqual(self.g.last_shot, "clear")
+        self.assertLess(self.longest, 0.02)
+        self.assertIsNone(a.intent)
+
+    def test_press_in_time_swings_at_once(self):
+        self.incoming()
+        self.step(200, lambda: self.eta() < 0.36)
+        self.g.on_shot("clear")
+        self.step(1)
+        self.assertEqual(self.names(), "clear")
+        self.assertIsNotNone(self.step(60, self.played))
+        self.assertLess(self.longest, 0.02)
+
+    def test_early_press_costs_no_precision(self):
+        seen = []
+        hit = self.g.hitting
+        target = hit._player_target
+        hit._player_target = lambda a, shot, q, aim: (seen.append(q), target(a, shot, q, aim))[1]
+        try:
+            self.incoming()
+            self.g.on_shot("clear")
+            self.step(200, self.played)
+        finally:
+            del hit._player_target
+        self.assertEqual(seen, [1.0])
+
+    def test_later_key_replaces_earlier_key(self):
+        for early in (True, False):                    # while waiting, and with the swing already started
+            with self.subTest(early=early):
+                self.setUp()
+                self.incoming()
+                self.g.on_shot("clear")
+                self.step(200, (lambda: self.eta() < 0.8) if early else self.swinging)
+                self.g.on_shot("drop")
+                self.assertIsNotNone(self.step(200, self.played))
+                self.assertEqual(self.g.last_shot, "drop")
+
+    def test_direction_taps_steer_a_waiting_shot(self):
+        self.incoming()
+        self.g.on_shot("clear")
+        self.g.controls._tap(1, 0)
+        self.assertEqual(self.g.player.intent["aim"], [1, 0])
+        self.step(200, self.swinging)
+        self.assertEqual(self.g.player.pending["aim"], [1, 0])
+        self.g.controls._tap(-1, 0)
+        self.assertEqual(self.g.player.pending["aim"], [-1, 0])
+
+    def test_jump_after_pressing_a_shot(self):
+        for early in (True, False):
+            with self.subTest(early=early):
+                self.setUp()
+                self.incoming()
+                self.g.on_shot("smash")
+                self.step(200, (lambda: self.eta() < 0.45) if early else self.swinging)
+                self.g.on_jump()
+                self.assertIsNotNone(self.g.player.jump)
+                self.assertIsNotNone(self.step(200, self.played))
+                self.assertEqual(self.g.last_shot, "jump_smash")
+
+    def test_jump_out_of_a_low_stroke(self):
+        """A lift is loaded but the shuttle is still high: Space makes it an overhead in the air."""
+        a, g = self.g.player, self.g
+        self.incoming()
+        self.step(200, lambda: self.eta() < 0.40)
+        self.assertTrue(g.hitting.swing(a, "clear"))
+        g.hitting._retarget(a, "lift")
+        self.step(2)
+        g.on_jump()
+        self.assertIsNotNone(a.jump)
+        self.assertEqual(a.pending["clip"], "clear")
+
+    def test_dive_after_pressing_a_shot(self):
+        for early in (True, False):
+            with self.subTest(early=early):
+                self.setUp()
+                self.incoming()
+                self.g.on_shot("clear")
+                if not early:
+                    self.step(200, self.swinging)
+                self.g.on_dive()
+                self.assertIsNotNone(self.g.player.dive)
+                self.assertIsNone(self.g.player.pending)
+                self.assertIsNone(self.g.player.intent)
+
+    def test_new_shot_shortly_after_contact(self):
+        self.incoming()
+        self.g.on_shot("clear")
+        self.step(200, self.played)
+        self.step(2)
+        self.g.on_shot("drive")
+        n = self.step(20, lambda: self.names() == "drive")
+        self.assertIsNotNone(n)
+        self.assertLessEqual(n, 10)
+
+    def test_same_key_again_at_contact_is_not_a_second_swing(self):
+        self.incoming()
+        self.g.on_shot("clear")
+        self.step(200, self.played)
+        self.g.on_shot("clear")
+        self.step(12)
+        self.assertFalse(self.swinging())
+
+    def test_keys_during_the_own_serve_are_kept(self):
+        g = self.g
+        g.start_match()
+        self.assertIs(g.server_ath, g.player)
+        g.on_shot("clear")
+        g.on_shot("drop")
+        self.assertEqual(g.player.intent["kind"], "drop")
+        self.step(60, lambda: g.state == "rally")
+        self.assertEqual(g.player.intent["kind"], "drop")
+        self.step(60)
+        self.assertFalse(self.swinging())
+
+    def test_jump_and_dive_after_contact(self):
+        for key in ("jump", "dive"):
+            with self.subTest(key=key):
+                self.setUp()
+                self.incoming()
+                self.g.on_shot("clear")
+                self.step(200, self.played)
+                getattr(self.g, "on_" + key)()
+                self.step(3)
+                self.assertIsNotNone(getattr(self.g.player, key))
+
+    def test_running_cuts_the_follow_through(self):
+        from panda3d.core import KeyboardButton as K
+        self.incoming()
+        self.g.on_shot("clear")
+        self.step(200, self.played)
+        self.down = {str(K.asciiKey("w"))}
+        self.step(13)
+        self.assertGreater(self.g.player.vel.y, 3.8)
+        self.step(5)
+        self.assertIsNone(self.g.player.char.clip)
+
+    def test_early_jump_and_dive_are_buffered(self):
+        a = self.g.player
+        self.g.on_jump()
+        self.step(200, lambda: a.jump is None and a.land_lag > 0.05)
+        self.g.on_jump()
+        self.assertIsNone(a.jump)
+        self.assertIsNotNone(self.step(20, lambda: a.jump is not None))
+        self.setUp()
+        a.dive_cd = 0.2
+        self.g.on_dive()
+        self.assertIsNone(a.dive)
+        self.assertIsNotNone(self.step(30, lambda: a.dive is not None))
+
+    def test_air_swing_is_quick(self):
+        self.g.on_shot("clear")
+        self.step(1)
+        self.assertEqual(self.names(), "clear")
+        n = self.step(60, lambda: not self.swinging())
+        self.assertLess(n / 60.0, 0.55)
+        self.assertLess(self.longest, 0.02)
+        self.g.on_shot("drop")
+        self.assertIsNotNone(self.step(6, lambda: self.names() == "drop"))
+
+    def test_press_just_before_the_opponent_hits_is_kept(self):
+        g = self.g
+        g.shuttle.last, g.shuttle.state = "P", "flight"
+        g.shuttle.pos, g.shuttle.vel = Vec3(0, 4.4, 2.6), Vec3(0, 0.1, 0.1)
+        g.ai.pending, keep = dict(eta=0.2), g.hitting.step
+        g.hitting.step = lambda a, dt, rdt: keep(a, dt, rdt) if a is g.player else None
+        try:
+            g.on_shot("drop")
+            self.step(3)
+            self.assertIsNone(self.names())
+            self.assertEqual(g.player.intent["kind"], "drop")
+        finally:
+            del g.hitting.step
+            g.ai.pending = None
+        self.incoming()
+        self.assertIsNotNone(self.step(200, self.played))
+        self.assertEqual(g.last_shot, "drop")
+
+    def test_smash_tap_does_not_wait(self):
+        self.incoming()
+        self.g.on_shot("smash")
+        self.assertIsNotNone(self.step(200, self.played))
+        self.assertEqual(self.g.last_shot, "smash")
+        self.assertLess(self.longest, 0.02)
+
+    def test_holding_k_charges_and_other_keys_switch(self):
+        a = self.g.player
+        for switch in (False, True):
+            with self.subTest(switch=switch):
+                self.setUp()
+                self.incoming()
+                self.down = {"k"}
+                self.g.on_shot("smash")
+                self.step(200, lambda: self.swinging() and a.pending["charge"] > 0.5)
+                self.assertTrue(a.pending["charging"])
+                if switch:
+                    self.g.on_shot("drop")
+                    self.assertFalse(a.pending["charging"])
+                self.assertIsNotNone(self.step(200, self.played))
+                self.assertEqual(self.g.last_shot, "drop" if switch else "smash")
+
+    def test_letting_go_of_k_early_keeps_the_charge(self):
+        a = self.g.player
+        self.incoming()
+        self.down = {"k"}
+        self.g.on_shot("smash")
+        self.step(200, lambda: self.swinging() and a.pending["charge"] > 0.2)
+        self.down = set()
+        self.g.hitting.release_charge()
+        self.assertIsNotNone(self.step(200, self.played))
+        self.assertEqual(self.g.last_shot, "smash")
+        self.assertGreater(self.g.last_charge, 0.15)
+        self.assertLess(self.longest, 0.02)
 
 
 if __name__ == "__main__":
