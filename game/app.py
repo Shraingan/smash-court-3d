@@ -235,18 +235,20 @@ class Game(ShowBase):
             return
         a = self.player
         if self.state == "serve":
-            if self.server_ath is a:
+            if self.server_ath is a and self.hitting.pending_serve is None:
                 self.hitting.serve(a, "high" if kind in ("clear", "smash") else "short")
+            else:
+                self.hitting.press(kind)
         elif self.state == "rally":
             self.hitting.press(kind)
 
     def on_jump(self):
-        if not self.paused and self.state == "rally":
-            self.movement.start_jump(self.player)
+        if not self.paused and self.state in ("serve", "rally"):
+            self.hitting.act("jump")
 
     def on_dive(self):
-        if not self.paused and self.state == "rally":
-            self.diving.start(self.player)
+        if not self.paused and self.state in ("serve", "rally"):
+            self.hitting.act("dive")
 
     def toggle_view(self):
         if self.paused:
@@ -538,7 +540,7 @@ class Game(ShowBase):
             self._step_athletes(dt)
             if self.state == "serve":
                 self.hitting.step_serve()
-            self.hitting.step_queue(dt)
+            self.hitting.step_input(dt, rdt)
             for a in self.athletes:
                 self.hitting.step(a, dt, rdt)
             self.flight.step(dt)

@@ -36,9 +36,23 @@ CHARGE_EXTRA = 6.0           # extra stamina at full charge
 # ---------------------------------------------------------------- hitting
 REACH = 1.30                 # body-zone radius
 CONTACT_R = 0.95             # radius around the clip's real contact point
-SWING_WAIT = 0.8             # a swing with no shuttle on its way expires after this long
-INPUT_BUFFER = 0.40          # a shot key pressed during the previous follow-through is kept this long
-SWING_LOOKAHEAD = 1.35       # pressed early: the racket waits if the shuttle arrives within this time
+MEET_R = 1.85                # the human's swing starts when racket and shuttle will come this close (lunge included)
+SWING_WAIT = 0.8             # computer: a swing with no shuttle on its way expires after this long
+SWING_LOOKAHEAD = 1.35       # how far ahead the meeting point of racket and shuttle is searched
+
+# ---- the human's keys (simulated seconds)
+SWING_WINDOW = 0.42          # the swing starts this long before contact; pressed earlier it waits as an intent
+CHARGE_WINDOW = 0.75         # ... with K held down: time to load and charge a smash
+CHARGE_PRESS = 0.10          # K held longer than this (real time) is a charge, shorter is a tap
+WHIP_TIME = 0.06             # last part of the swing: always at full speed, no longer changeable
+LATE_CONTACT = 0.10          # the shuttle can still be hit this long after the ideal contact moment
+FOLLOW_CANCEL = 0.10         # after contact: from now on a new shot may start ...
+RUN_CANCEL = 0.17            # ... and running breaks off the follow-through
+AIR_SWING_SPEED = 1.2
+INPUT_BUFFER = 0.40          # a key pressed a little too early is kept this long
+SERVE_BUFFER = 0.80          # ... and during the own serve
+AIR_BUFFER = 0.25            # jump / dive pressed this long before landing
+SWING_RUN, CHARGE_RUN = 0.72, 0.58      # running speed during the backswing / while charging
 
 # ---------------------------------------------------------------- movement
 RUN_SPEED = 5.4

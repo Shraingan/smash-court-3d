@@ -46,6 +46,7 @@ class Athlete:
         """Clear everything that belongs to a rally (not stamina or statistics)."""
         self.vel = Vec3(0, 0, 0)
         self.pending = None      # swing in progress, see actors/hitting.py
+        self.intent = None       # human: shot key waiting for its moment, dict(kind, aim, t = seconds since the press, ..)
         self.dive = None         # dive in progress, see actors/diving.py
         self.dive_cd = 0.0
         self.sprinting = False

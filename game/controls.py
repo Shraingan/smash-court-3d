@@ -41,7 +41,7 @@ class Controls:
     def _tap(self, dx, dy):
         g = self.g
         self.taps = [t for t in self.taps if g.real_time - t[0] < 1.0] + [(g.real_time, dx, dy)]
-        for action in (g.player.pending, g.player.dive):
+        for action in (g.player.pending, g.player.intent, g.player.dive):
             if action is not None:
                 if dx:
                     action["aim"][0] = dx
