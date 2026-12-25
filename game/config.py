@@ -75,6 +75,7 @@ AI_LUNGE = 2.2               # same final adjusting step for the computer player
 
 # ---------------------------------------------------------------- dive
 DIVE_BURST = 7.4             # initial horizontal lunge speed (m/s)
+DIVE_SOFT = 0.25             # share of it that is left when the shuttle is almost within reach
 DIVE_DUR = 0.94
 DIVE_ACTIVE = 0.42
 DIVE_REACH = 0.95            # m: the racket can be led this far from the stretched dive pose

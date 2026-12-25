@@ -43,6 +43,36 @@ class Diving:
                 return key
         return to_sh if has_sh else Vec3(0, -a.side, 0)
 
+    @staticmethod
+    def _slide(t):
+        """How far the body has come t seconds into a dive at full power."""
+        t1 = min(t, 0.28)
+        s = t1 - 0.36 * t1 * t1 / 0.56
+        if t > 0.28:
+            s += 0.64 * 0.24 / 2.5 * (1.0 - max(0.0, 1.0 - (t - 0.28) / 0.24) ** 2.5)
+        return C.DIVE_BURST * s
+
+    def _power(self, a, d, clip):
+        """Strength of the push-off, so that the outstretched racket and not the body arrives at the shuttle."""
+        g = self.g
+        if not g.hitting.incoming(a):
+            return 1.0
+        best, least = 1.0, 2.5
+        for (t, p, v) in g.predict_path:
+            dt = t - g.sim_time
+            if dt < 0.06:
+                continue
+            if dt > C.DIVE_ACTIVE:
+                break
+            if p.y * a.side > 0.05 and 0.05 <= p.z <= 1.30:
+                rel = p - g.hitting.contact_point(a, clip)
+                s = self._slide(dt)
+                f = max(C.DIVE_SOFT, min(1.0, rel.dot(d) / s))
+                m = (rel - d * (f * s)).length() + 0.4 * dt
+                if m < least:
+                    best, least = f, m
+        return best
+
     def start(self, a, direction=None):
         g = self.g
         if a.dive is not None or a.dive_cd > 0 or a.jump is not None:
@@ -68,7 +98,8 @@ class Diving:
         a.char.play(clip)
         a.dive = dict(dir=d, t=0.0, clip=clip, saved=False, slid=False, meet=None, due=False,
                       aim=g.controls.initial_aim() if a is g.player else [0, 0])
-        a.vel = d * C.DIVE_BURST
+        a.dive["push"] = self._power(a, d, clip) * C.DIVE_BURST
+        a.vel = d * a.dive["push"]
         g.fx.floor_ring(a.pos, (0.35, 0.92, 0.85, 0.65), 1.1, 0.45)
         g.sfx("squeak", 0.55, 0.88)
 
@@ -79,12 +110,12 @@ class Diving:
         t = d["t"]
         # explosive airborne lunge -> sliding brake -> push-up recovery
         if t < 0.28:
-            a.vel = d["dir"] * (C.DIVE_BURST * (1.0 - 0.36 * t / 0.28))
+            a.vel = d["dir"] * (d["push"] * (1.0 - 0.36 * t / 0.28))
         elif t < 0.52:
             if not d["slid"]:
                 d["slid"] = True
                 g.fx.floor_ring(a.pos, (0.85, 0.90, 0.95, 0.45), 0.95, 0.45)
-            a.vel = d["dir"] * (C.DIVE_BURST * 0.64 * max(0.0, 1.0 - (t - 0.28) / 0.24) ** 1.5)
+            a.vel = d["dir"] * (d["push"] * 0.64 * max(0.0, 1.0 - (t - 0.28) / 0.24) ** 1.5)
         else:
             a.vel *= max(0.0, 1.0 - dt * 14.0)
         a.pos += a.vel * dt
