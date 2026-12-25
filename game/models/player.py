@@ -14,23 +14,23 @@ from panda3d.core import (
     CallbackNode, ClockObject, NodePath, OmniBoundingVolume, PythonCallbackObject, UserVertexTransform, Mat4, Vec3)
 from . import racket as RK
 from .. import boot
-from ..view import shaders as _S
+from .head import build_head
 from ..anim.skeleton import FORE, HIP_H, SHIN, SHOULDER, THIGH, UPPER
 from .surface import (
-    GUM_SOLE, HAIR, SHORTS, SKIN, SOCK, TAU, _Bend, _Canvas, _Curve, _MATS, _PSurf, _Prof, _Rng, _Skull, _Soft, _cdist,
-    _col, _curve1, _ell, _g, _grid_np, _lerp, _lum, _mixc, _mulc, _normals, _span, _sst, _tube, _wrap_pi)
+    GUM_SOLE, HAIR, SHORTS, SKIN, SOCK, TAU, _Bend, _Canvas, _Curve, _PSurf, _Prof, _Soft, _cdist,
+    _col, _curve1, _g, _grid_np, _lerp, _lum, _material, _mixc, _mulc, _span, _sst, _tube, _wrap_pi)
 
 LHAND_H = -90.0
 NEUTRAL = (0.93, 0.93, 0.93, 1.0)       # skin is modelled in grey tints; each player's tone is a colour scale
 WARMTH = (1.15, 1.02, 0.91)             # the hall light is cold: keeps skin from turning grey
 HIP = Vec3(0.092, 0.0, -0.06)
 ARM_BIND = Vec3(math.sin(math.radians(35)), 0.0, -math.cos(math.radians(35)))   # sleeves are cut for a raised arm
-# number: (name on the back, hair style, head scale x / y / z)
+# number: (name on the back, look in head.STYLES, head scale x / y / z)
 LOOKS = {
-    "1": ("YUFENG", "crop", (1.0, 1.0, 1.0)),
-    "2": ("LINGXI", "swept", (0.97, 1.0, 1.02)),
-    "8": ("KESTREL", "quiff", (1.03, 1.0, 0.99)),
-    "5": ("VORTA", "curtain", (0.98, 0.99, 1.015)),
+    "1": ("YUFENG", "spiky", (1.09, 1.08, 1.04)),
+    "2": ("LINGXI", "swept", (1.08, 1.08, 1.04)),
+    "8": ("KESTREL", "quiff", (1.09, 1.08, 1.04)),
+    "5": ("VORTA", "curtain", (1.08, 1.08, 1.04)),
 }
 _CACHE = {}
 
@@ -137,15 +137,16 @@ class PlayerBody:
 
     # ---- shared shapes
     def _rigid(self, key, joint, build):
-        """Attach the rigid part `key`; build(root) models it the first time only."""
+        """Attach the rigid part `key` (returns its nodes); build(root) models it the first time only."""
         tpl = _CACHE.get(key)
         if tpl is None:
             tpl = _CACHE[key] = boot.cached("body_" + (key if isinstance(key, str) else key[0]), key,
                                             lambda: self._model_rigid(build))
-        for n in tpl.getChildren():
-            c = n.copyTo(joint)
-            if n.getName() == "geo_skin":
+        nodes = [n.copyTo(joint) for n in tpl.getChildren()]
+        for c in nodes:
+            if c.getName() == "geo_skin":
                 c.setColorScale(self._tone)
+        return nodes
 
     def _model_rigid(self, build):
         tpl = self._tpl = NodePath("tpl")
@@ -167,7 +168,7 @@ class PlayerBody:
         g = self._tpl.find("geo_" + mat)
         if g.isEmpty():
             g = self._tpl.attachNewNode("geo_" + mat)
-            _S.glossy(g, *_MATS[mat])
+            _material(g, mat)
         np.wrtReparentTo(g)
         return np
 
@@ -182,7 +183,7 @@ class PlayerBody:
             s = _CACHE[key] = _Soft.load(boot.cached("soft_" + (key if isinstance(key, str) else key[0]), key, model))
         np = joint.attachNewNode("geo_" + mat)
         s.node(mat, [self._still] + bones, reach).reparentTo(np)
-        _S.glossy(np, *_MATS[mat])
+        _material(np, mat)
         if mat == "skin":
             np.setColorScale(self._tone)
         if tex is not None:
@@ -520,7 +521,7 @@ class PlayerBody:
         B = self._bend
         shirt, acc = P["shirt"], P["accent"]
         band2 = shirt if _cdist(shirt, acc) > 0.25 else P["shirt_dark"]
-        self._soft("neck", self.neck, "skin", [B["head"].half, B["head"].full], self._model_neck)
+        self._soft("neck", self.neck, "skin", [B["head"].half, B["head"].full], self._model_neck).setShaderInput("u_shadow_on", 0.0)
         for side, sx in (("R", 1), ("L", -1)):
             sh, el, wr, th, kn, ft = (d[side] for d in (self.sh, self.el, self.wr, self.thigh, self.shin, self.foot))
             be, bw, bk, bf = (B[k + side] for k in ("el", "wr", "knee", "foot"))
@@ -667,24 +668,16 @@ class PlayerBody:
                    w=lambda a, z: _span(-THIGH - z, 1.0, 0.070)[:0:-1], shift=Vec3(0, 0, THIGH))
 
     def _model_neck(self, soft):
-        def ndef(p, a, z):
-            sa = max(0.0, math.sin(a))
-            p.y += 0.0040 * _g(z - 0.045, 0.010) * _g(p.x, 0.009) * sa ** 4                # larynx
-            for s in (1, -1):                                                             # sternomastoids
-                xc = s * _lerp(0.010, 0.036, _sst(-0.03, 0.09, z))
-                p.y += 0.0040 * _g(p.x - xc, 0.009) * sa ** 1.5
-            p.y -= 0.0035 * _g(p.x, 0.012) * _g(z + 0.012, 0.014) * sa ** 3                 # pit of the throat
-            return p
+        secs = [(-0.045, 0.072, 0.060, 0.0, -0.008), (-0.012, 0.0580, 0.0535, 0.0, -0.008),
+                (0.020, 0.0470, 0.0470, 0.0, -0.009), (0.055, 0.0425, 0.0440, 0.0, -0.011),
+                (0.100, 0.0415, 0.0430, 0.0, -0.013), (0.150, 0.0395, 0.0420, 0.0, -0.014)]
+        prof = _Prof(secs)
 
-        secs = [(-0.045, 0.072, 0.060, 0.0, -0.008), (-0.010, 0.059, 0.054, 0.0, -0.006),
-                (0.025, 0.0510, 0.0500, 0.0, -0.002), (0.060, 0.0480, 0.0495, 0.0, 0.002),
-                (0.100, 0.0470, 0.0490, 0.0, 0.003), (0.150, 0.0420, 0.0460, 0.0, 0.001)]
-        prof, raw = _Prof(secs, deform=ndef), _Prof(secs)
-
-        def extra(c, a, z):
-            k = 1.0 - 0.34 * _sst(0.030, 0.085, z) * max(0.0, math.sin(a)) ** 0.6 - 0.22 * _sst(0.015, -0.03, z)
-            return _mulc(c, (k, k * 0.99, k * 0.97))
-        prof.surf().mesh(lambda u, v: (TAU * u, _lerp(-0.045, 0.150, v)), 26, 13, self._flesh(raw, extra), "neck",
+        def col(a, z, p, u, v):                                        # drawn shadow of the chin, soft edge
+            f = max(0.0, math.sin(a))
+            k = 1.0 - 0.24 * _sst(0.012, 0.044, z + 0.024 * f) * (0.35 + 0.65 * f) - 0.12 * _sst(0.010, -0.03, z)
+            return _mulc(NEUTRAL, (k, k * (0.80 + 0.20 * k), k * (0.80 + 0.20 * k)))
+        prof.surf().mesh(lambda u, v: (TAU * u, _lerp(-0.045, 0.150, v)), 26, 13, col, "neck",
                          wrap=True, soft=soft, w=lambda a, z: _span(z - 0.065, 0.075, 0.080))
 
     def _model_wristband(self, root, sx, acc, stripe):
@@ -940,400 +933,7 @@ class PlayerBody:
                  Vec3(0.0400, 0.0235, -0.061), Vec3(0.0385, 0.0300, -0.077)]
         self._put(_tube(thumb, [0.0125, 0.0135, 0.0105, 0.0095, 0.0078], 10, self._finger_tone, "thumb"), w, "skin")
 
-    # ------------------------------------------------------------ head, face & hair
-    EYE = Vec3(0.0315, 0.0, 0.1185)
-
+    # ------------------------------------------------------------ head, face & hair (head.py)
     def _build_head(self, P, headband, number):
-        _, style, k = LOOKS.get(number, ("", "crop" if headband else "swept", (1.0, 1.0, 1.0)))
-        look = self.head.attachNewNode("look")
-        look.setScale(*k)
-        self._rigid("face", look, self._model_face)
-        self._rigid(("brows", P["hair"]), look, lambda r: self._model_brows(r, P))
-        self._rigid(("hair", style, P["hair"], P["tone"], bool(headband)), look,
-                    lambda r: self._model_hair(r, P, style, headband))
-        if headband:
-            self._rigid(("headband", style, headband, P["shirt"], P["accent"]), look,
-                        lambda r: self._model_headband(r, P, style, headband))
-
-    @classmethod
-    def _head_prof(cls):
-        """(sculpted face, _Skull, face without the eye holes) of the shared head; made once."""
-        if "head" in _CACHE:
-            return _CACHE["head"]
-        secs = [(0.000, 0.010, 0.010, 0.0, 0.044, 2.0), (0.005, 0.026, 0.023, 0.0, 0.040, 2.0),
-                (0.018, 0.0395, 0.044, 0.0, 0.029, 2.1), (0.036, 0.0540, 0.066, 0.0, 0.016, 2.2),
-                (0.060, 0.0655, 0.084, 0.0, 0.007, 2.25), (0.085, 0.0705, 0.093, 0.0, 0.002, 2.2),
-                (0.112, 0.0740, 0.097, 0.0, -0.002, 2.15), (0.142, 0.0765, 0.100, 0.0, -0.006, 2.1),
-                (0.172, 0.0750, 0.097, 0.0, -0.010, 2.0), (0.198, 0.0670, 0.086, 0.0, -0.012, 2.0),
-                (0.218, 0.0480, 0.062, 0.0, -0.013, 2.0), (0.229, 0.0200, 0.026, 0.0, -0.013, 2.0),
-                (0.232, 0.0010, 0.0012, 0.0, -0.013, 2.0)]
-        nose = _Curve([(0.0765, 0.0, 0.0090), (0.0800, 0.0050, 0.0088), (0.0840, 0.0150, 0.0085), (0.0895, 0.0196, 0.0080),
-                       (0.0960, 0.0180, 0.0070), (0.1080, 0.0132, 0.0060), (0.1220, 0.0082, 0.0062),
-                       (0.1340, 0.0040, 0.0080), (0.1480, 0.0, 0.0090)])
-
-        def face(p, a, z, socket=0.0150):
-            fr = _sst(0.0, 0.05, p.y)
-            if fr <= 0.0:
-                return p
-            x, ax = p.x, abs(p.x)
-            d = 0.0
-            if 0.0765 < z < 0.148:
-                nh, ns = nose(z)
-                d += nh * _g(x, ns)
-            d += 0.0062 * _g(ax - 0.0118, 0.0046) * _g(z - 0.0860, 0.0050)                  # nostril wings
-            d -= 0.0050 * _g(ax - 0.0060, 0.0030) * _g(z - 0.0795, 0.0026)
-            d += 0.0052 * _g(z - 0.1375, 0.0075) * _g(ax - 0.028, 0.022)                    # brow ridge
-            d -= 0.0010 * _g(z - 0.152, 0.010) * _g(ax, 0.040)
-            q = math.hypot((ax - cls.EYE.x) / (0.0185 if ax > cls.EYE.x else 0.0150), (z - cls.EYE.z) / 0.0125)             # room for the eyes
-            d -= socket * (1.0 - _sst(0.50, 0.98, q)) + 0.0030 * _g(ax - 0.0200, 0.0070) * _g(z - 0.122, 0.010)
-            d += 0.0030 * _g(z - 0.0645, 0.0045) * _g(x, 0.0180)                            # lips
-            d += 0.0040 * _g(z - 0.0538, 0.0046) * _g(x, 0.0160)
-            d -= 0.0018 * _g(z - 0.0594, 0.0018) * _g(x, 0.0190)
-            d -= 0.0032 * _g(z - 0.0435, 0.0048) * _g(x, 0.0200)
-            d -= 0.0016 * _g(ax - 0.0245, 0.0040) * _g(z - 0.0595, 0.0050)                  # corners of the mouth
-            d += 0.0062 * _g(z - 0.0225, 0.0110) * _g(x, 0.0190)                            # chin
-            d -= 0.0014 * _g(x, 0.0022) * _g(z - 0.0720, 0.0050)                            # philtrum
-            d -= 0.0018 * _g((ax - 0.0225) - (0.080 - z) * 0.35, 0.0035) * _g(z - 0.0780, 0.0120)   # nasolabial fold
-            r = 0.0026 * _g(ax - 0.0520, 0.0150) * _g(z - 0.0990, 0.0140)                   # cheekbones
-            r -= 0.0020 * _g(ax - 0.0500, 0.0130) * _g(z - 0.0660, 0.0180)
-            r += 0.0016 * _g(ax - 0.0500, 0.0120) * _g(z - 0.0380, 0.0120)                  # jaw
-            r -= 0.0025 * _g(ax - 0.0680, 0.0100) * _g(z - 0.1400, 0.0150)                  # temples
-            p.x += math.copysign(r * fr * 0.8, x)
-            p.y += d * fr + r * fr * 0.5
-            return p
-
-        prof = _Prof(secs, deform=face)
-        _CACHE["head"] = prof, _Skull(prof), _Prof(secs, deform=lambda p, a, z: face(p, a, z, 0.0))
-        return _CACHE["head"]
-
-    def _model_face(self, H):
-        prof, skull, smooth = self._head_prof()
-        S = prof.surf()
-        skin = NEUTRAL
-
-        def tint(s, z, p, u, v):
-            x, ax, y = p.x, abs(p.x), p.y
-            fr = _sst(0.0, 0.05, y)
-            up = _sst(0.0595, 0.0605, z)
-            bow = 0.0690 - 0.0012 * _g(x, 0.0030) - 9.0 * max(0.0, ax - 0.005) ** 2          # edges of the lips
-            low = 0.0490 + 11.0 * x * x
-            m = fr * _sst(0.0230, 0.0190, ax) * _sst(low - 0.0012, low + 0.0012, z) * _sst(bow + 0.0012, bow - 0.0012, z)
-            c = _mixc(skin, _mulc(skin, (0.92 - 0.06 * up, 0.68 - 0.06 * up, 0.70 - 0.05 * up)), m * 0.80)
-            k = 1.0 - 0.55 * _g(z - 0.0594, 0.0013) * _sst(0.0240, 0.0180, ax) * fr           # mouth line
-            k *= 1.0 - 0.45 * _g(ax - 0.0062, 0.0030) * _g(z - 0.0796, 0.0022) * fr           # nostrils
-            k *= 1.0 - 0.14 * _g(ax - 0.0175, 0.0030) * _g(z - 0.0850, 0.0060) * fr
-            k *= 1.0 - 0.22 * _g(ax - 0.0200, 0.0080) * _g(z - 0.1230, 0.0090) * fr           # inner eye corner
-            k *= 1.0 - 0.10 * _g(z - 0.0440, 0.0040) * _g(x, 0.0170) * fr
-            k *= 1.0 - 0.26 * _sst(0.040, 0.004, z) * _sst(0.075, 0.020, y)                   # under the jaw
-            k *= 1.0 + 0.05 * _g(ax - 0.048, 0.016) * _g(z - 0.102, 0.010) * fr
-            c = _mulc(c, (k, k, k))
-            red = _g(ax - 0.044, 0.016) * _g(z - 0.086, 0.014) * fr + 0.7 * _g(ax, 0.010) * _g(z - 0.089, 0.008) * fr
-            c = _mulc(c, (1.0, 1.0 - 0.07 * red, 1.0 - 0.08 * red))
-            beard = _sst(0.076, 0.050, z) * _sst(-0.02, 0.025, y) * (1.0 - m)
-            return _mulc(c, (1.0 - 0.07 * beard, 1.0 - 0.06 * beard, 1.0 - 0.02 * beard))
-
-        am = _curve1([(0.0, 0.0), (0.22, 0.26), (0.45, 0.62), (0.62, 0.98), (0.80, 1.80), (1.0, math.pi)])
-        zm = _curve1([(0.0, 0.0002), (0.05, 0.004), (0.11, 0.016), (0.24, 0.0450), (0.45, 0.0705), (0.62, 0.0950),
-                      (0.78, 0.1350), (0.88, 0.1720), (0.95, 0.2120), (1.0, 0.2318)])
-        self._put(S.mesh(lambda u, v: (math.pi / 2 + math.copysign(am(abs(2 * u - 1)), 2 * u - 1), zm(v)), 58, 56, tint,
-                         "head"), H, "skin")
-        for sx in (1, -1):
-            self._model_eye(H, smooth, tint, sx)
-            self._model_ear(H, skull, sx)
-
-    def _model_eye(self, H, prof, tint, sx):
-        """Eyeball with iris and catchlight, and a lid ring running from the lash line onto the face."""
-        R = 0.0132
-        x0, z0 = self.EYE.x, self.EYE.z
-
-        surf = prof.surf()
-
-        def skin_at(x, z):                                          # angle of the face surface in front of (x, z)
-            lo, hi = 0.0, math.pi / 2
-            for _ in range(14):
-                m = 0.5 * (lo + hi)
-                if prof(m, z).x > x:
-                    lo = m
-                else:
-                    hi = m
-            return lo
-
-        def skin_y(x, z):
-            return prof(skin_at(x, z), z).y
-
-        yc = skin_y(x0 - 0.020, z0) * 0.35 + skin_y(x0 + 0.019, z0) * 0.65 - 0.0122
-        eye = H.attachNewNode("eye")
-        eye.setPos(sx * x0, yc, z0)
-        eye.setH(-sx * 5.0)
-        self._put(_ell(R, R, R, 16, 10, lambda p: _col((0.93, 0.91, 0.90, 1), 1.0 - 0.45 * _sst(0.0005, 0.0062, p.z)
-                                                       - 0.12 * _sst(0.006, 0.011, abs(p.x))), "ball"), eye, "eye")
-
-        def disc(rad, off, col, name, rings, pos=(0.0, 0.0)):
-            a = math.asin(rad / R)
-            np = _ell(R + off, R + off, R + off, 16, rings, col, name, zmin=math.cos(a), zmax=1.0)
-            self._put(np, eye, "eye", hpr=Vec3(math.degrees(pos[0] / R), -90 + math.degrees(pos[1] / R), 0))
-        iris = (0.30, 0.17, 0.08, 1)
-        disc(0.0061, 0.0002, lambda p: _col(iris, 0.30 + 0.95 * _sst(0.0061, 0.0046, math.hypot(p.x, p.y))), "iris", 4)
-        disc(0.0028, 0.0004, (0.015, 0.012, 0.012, 1), "pupil", 2)
-        disc(0.0011, 0.0006, (1, 1, 1, 1), "glint", 1, (-0.0020, 0.0022))
-
-        # lid ring, columns around the eye; rows: lash line, lid edge, lid, crease, brow side
-        n = 26
-        P, C = [[] for _ in range(6)], [[] for _ in range(6)]
-        lash = (0.06, 0.045, 0.045, 1.0)
-        for i in range(n):
-            t = TAU * i / n
-            c, s = math.cos(t), math.sin(t)                          # c: +1 outer corner
-            top = max(0.0, s)
-            ex = 0.0123 * c
-            ez = (0.0044 * top ** 0.75 if s > 0 else -0.0037 * (-s) ** 0.9) + 0.0011 * c
-            ox, oz = 0.0225 * c, (0.0160 if s > 0 else 0.0158) * s
-            for r, (f, lift) in enumerate(((0.0, 0.0003), (0.045, 0.0013), (0.25, 0.0019), (0.50, 0.0012), (0.74, 0.0),
-                                           (1.0, 0.0))):
-                x, z = ex + (ox - ex) * f, ez + (oz - ez) * f
-                q = max(0.0, 1.0 - (x * x + z * z) / ((R + lift) ** 2))
-                ball = yc + (R + lift) * math.sqrt(q)
-                face = skin_y(x0 + x, z0 + z) + (0.0010 if r < 5 else 0.0003)
-                w = _sst(0.25, 0.74, f)
-                y = max(ball, face - 0.0012 - 0.0048 * _sst(-0.6, 0.2, c)) * (1 - w) + face * w if f < 1.0 else face
-                if r == 3:
-                    y -= 0.0012 * top                                 # fold of the upper lid
-                P[r].append(Vec3(sx * (x0 + x), y, z0 + z))
-                k = ((0.78, 0.92, 1.0, 0.78, 0.92, 1.0) if s > 0 else (0.70, 0.86, 0.92, 0.94, 0.97, 1.0))[r]
-                col = _mulc(tint(0, z0 + z, P[r][-1], 0, 0), (k, k, k))
-                if r < 2:
-                    col = _mixc(col, lash, (1.0 if r == 0 else 0.92) * _sst(-0.05, 0.25, s + 0.12 * c) + 0.30 * (s < 0) * (r == 0))
-                C[r].append(col)
-        N = _normals(P, lambda i, j: Vec3(P[j][i].x - sx * x0, 0.02, P[j][i].z - z0), True)
-        for i, p in enumerate(P[5]):                                 # runs out flush with the cheek and brow
-            a = skin_at(abs(p.x), p.z)
-            N[5][i] = surf.pn(a if sx > 0 else math.pi - a, p.z)[1]
-        self._put(_grid_np(P, N, C, True, "lids"), H, "skin")
-
-    def _model_ear(self, H, skull, sx):
-        """Shell-shaped ear: concha, antihelix, scapha and a rolled helix in one surface."""
-        base, _ = skull.pn(math.pi / 2 - sx * (math.pi / 2 + 0.13), -0.08)
-        ear = H.attachNewNode("ear")
-        ear.setPos(base.x - sx * 0.002, base.y, 0.106)
-        ear.setHpr(sx * 20.0, -8.0, sx * 4.0)
-        n = 22
-        rows = ((0.02, -0.0010, 0.60), (0.28, 0.0000, 0.62), (0.50, 0.0062, 0.90), (0.68, 0.0060, 0.88), (0.82, 0.0066, 0.92),
-                (0.93, 0.0108, 1.02), (1.00, 0.0092, 1.0), (0.97, 0.0055, 0.90), (0.70, -0.0040, 0.70))
-        P, C = [], []
-        for f, h, k in rows:
-            pr, cr = [], []
-            for i in range(n):
-                t = TAU * i / n
-                c, s = math.cos(t), math.sin(t)                       # c: +1 forward
-                ry = 0.0150 * (1.0 - 0.22 * _sst(0.2, -1.0, s)) * (0.80 if c > 0 else 1.0)
-                rz = 0.0290 if s > 0 else 0.0285
-                hh = h * (1.0 - 0.45 * _sst(0.45, 0.95, c) - 0.45 * _sst(-0.5, -0.95, s) * (f > 0.6))   # flat towards the face, lobe
-                pr.append(Vec3(sx * hh, ry * c * f, rz * s * f))
-                cr.append(_mulc(NEUTRAL, (k, k * 0.95, k * 0.92)))
-            P.append(pr); C.append(cr)
-        N = _normals(P, lambda i, j: Vec3(sx if j < 7 else -sx * 0.2, P[j][i].y * 20 * (j > 4), P[j][i].z * 20 * (j > 4)), True)
-        self._put(_grid_np(P, N, C, True, "ear"), ear, "skin")
-
-    def _model_brows(self, H, P):
-        prof = self._head_prof()[0]
-        S = prof.surf()
-        col = _mixc(P["hair"], (0.05, 0.035, 0.03, 1), 0.4)
-        for sx in (1, -1):
-            def at(u, v):
-                x = _lerp(0.0125, 0.0500, u)
-                z = 0.1335 + 0.0062 * math.sin(math.pi * min(1.0, u * 0.78 + 0.02)) - 0.0030 * u
-                z += (v - 0.5) * _lerp(0.0068, 0.0020, u ** 1.5) * min(1.0, 0.55 + 4.0 * u)
-                rx, ry, cx, cy, pw = prof.c(z)
-                q = min(0.98, x / rx)
-                return math.atan2((1.0 - q ** pw) ** (1.0 / pw), sx * q), z
-            self._put(S.mesh(at, 12, 3, col, "brow", off=lambda u, v: 0.0002 + 0.0016 * math.sin(math.pi * v) ** 0.5), H, "hair")
-
-    # ---- hair: a shell of varying thickness with overlapping locks laid along the growth direction
-    HAIRLINE = {
-        "crop": [(0.0, 0.600), (0.40, 0.585), (0.72, 0.500), (0.92, 0.300), (1.08, 0.020), (1.18, -0.130), (1.27, -0.120),
-                 (1.36, 0.120), (1.50, 0.260), (1.72, 0.250), (1.92, 0.060), (2.20, -0.280), (2.60, -0.440), (math.pi, -0.480)],
-        "swept": [(0.0, 0.600), (0.40, 0.590), (0.72, 0.510), (0.92, 0.310), (1.08, 0.060), (1.18, -0.080), (1.27, -0.070),
-                  (1.36, 0.130), (1.50, 0.260), (1.72, 0.250), (1.92, 0.060), (2.20, -0.280), (2.60, -0.440), (math.pi, -0.480)],
-        "quiff": [(0.0, 0.680), (0.40, 0.670), (0.70, 0.540), (0.92, 0.300), (1.08, 0.060), (1.18, -0.060), (1.27, -0.050),
-                  (1.36, 0.150), (1.50, 0.280), (1.72, 0.260), (1.92, 0.080), (2.20, -0.240), (2.60, -0.400), (math.pi, -0.440)],
-        "curtain": [(0.0, 0.640), (0.40, 0.600), (0.70, 0.480), (0.92, 0.250), (1.08, 0.040), (1.20, -0.060), (1.35, 0.000),
-                    (1.50, 0.080), (1.72, 0.060), (1.92, -0.040), (2.20, -0.340), (2.60, -0.500), (math.pi, -0.540)],
-    }
-    PART = {"swept": 0.55, "curtain": 0.05}
-
-    @classmethod
-    def _hair_depth(cls, style):
-        """Thickness of the hair at (lon, lat) and the hairline latitude."""
-        hl = _curve1(cls.HAIRLINE[style])
-
-        def line(lon):
-            return hl(abs(_wrap_pi(lon - math.pi / 2)))
-
-        def depth(lon, lat):
-            dl = _wrap_pi(lon - math.pi / 2)
-            th = abs(dl)
-            h0 = line(lon)
-            grow = _sst(h0 - 0.01, h0 + (0.42 if style == "quiff" else 0.12), lat)
-            if style == "curtain":
-                T = _lerp(0.0090, 0.0150, _sst(0.0, 0.7, lat)) + 0.0050 * _g(th - 0.9, 0.5) * _g(lat - 0.55, 0.3)
-                T -= 0.0050 * _g(dl - cls.PART[style], 0.09) * _sst(0.4, 0.7, lat) * _sst(1.5, 1.2, lat)
-            else:
-                fl = _lerp(0.52, 0.66, _sst(0.6, 1.5, th))                  # weight line above the short sides
-                top = _sst(fl - 0.22, fl + 0.16, lat)
-                T = _lerp(_lerp(0.0012, 0.0050, _sst(h0, fl, lat)), 0.0140, top)
-                if style == "quiff":
-                    T += 0.0130 * _g(th, 0.75) * _g(lat - 0.80, 0.26) * top
-                elif style == "swept":
-                    T += 0.0055 * top * _sst(cls.PART[style] + 0.05, cls.PART[style] - 0.7, dl) * _g(th, 1.2)
-                    T -= 0.0050 * _g(dl - cls.PART[style], 0.09) * _sst(0.4, 0.7, lat) * _sst(1.5, 1.2, lat)
-                else:
-                    T += 0.0050 * _g(th, 0.9) * _g(lat - 0.80, 0.30) * top + 0.0030 * _g(lat - 1.2, 0.35)
-            return max(0.0006, T * (0.12 + 0.88 * grow))
-        return depth, line
-
-    def _model_hair(self, H, P, style, headband):
-        skull = self._head_prof()[1]
-        depth, line = self._hair_depth(style)
-        hair = P["hair"]
-        hi, lo = _mixc(hair, (0.80, 0.62, 0.46, 1.0), 0.13), _col(hair, 0.62)
-        stubble = _mixc(_mulc(P["tone"], (0.62, 0.60, 0.60)), hair, 0.45)
-
-        # shell
-        PP, CC = [], []
-        nu, nv = 56, 17
-        for j in range(nv + 1):
-            pr, cr = [], []
-            for i in range(nu):
-                lon = TAU * i / nu
-                h0 = line(lon) - 0.015
-                lat = min(math.pi / 2 - 0.002, h0 + (math.pi / 2 - h0) * (j / nv) ** 0.9)
-                T = depth(lon, lat)
-                pr.append(skull.pn(lon, lat, T)[0])
-                c = _mixc(stubble, lo, _sst(0.0008, 0.0060, T))
-                c = _mixc(_col(P["tone"], 0.92), c, min(1.0, 0.25 + 0.42 * j))              # soft hairline
-                cr.append(_col(c, 1.0 + 0.10 * math.sin(lon * 31.0 + lat * 5.0) * math.sin(lon * 13.0 - lat * 9.0)))
-            PP.append(pr); CC.append(cr)
-        self._put(_grid_np(PP, _normals(PP, lambda i, j: PP[j][i] - skull.C, True), CC, True, "shell"), H, "hair")
-
-        rnd = _Rng({"crop": 11, "swept": 19, "quiff": 23, "curtain": 31}[style])
-        mid = math.pi / 2
-
-        def lock(path, r, lift, tone, root=0.55):
-            """Flat tapered strand through (lon, lat) points; `lift` raises the tip off the shell."""
-            pts, ups = [], []
-            m = len(path)
-            for k, (lon, lat) in enumerate(path):
-                f = k / (m - 1)
-                la = min(lat, math.pi / 2 - 0.02)
-                p, n = skull.pn(lon, la, depth(lon, max(la, line(lon) + 0.06)) - 0.0030 * (1 - f) + lift * f * f + 0.0012 * math.sin(math.pi * f))
-                pts.append(p); ups.append(n)
-            PL, NL, CL = [], [], []
-            ring = ((-1.0, 0.0), (-0.55, 0.75), (0.0, 1.0), (0.55, 0.75), (1.0, 0.0), (0.0, -0.45))
-            for k in range(m):
-                f = k / (m - 1)
-                t = pts[min(m - 1, k + 1)] - pts[max(0, k - 1)]
-                t.normalize()
-                n = ups[k] - t * ups[k].dot(t); n.normalize()
-                b = t.cross(n)
-                w = r * (root + (1.90 - root) * f - 1.86 * f ** 2.2) + 0.0004
-                hgt = 0.36 * w + 0.0006
-                pr, nr, cr = [], [], []
-                for bx, up in ring:
-                    pr.append(pts[k] + b * (w * bx) + n * (hgt * up))
-                    q = n * (0.75 if up >= 0 else -1.0) + b * (bx * 0.75)
-                    q.normalize(); nr.append(q)
-                    e = 1.0 - 0.34 * abs(bx) ** 2
-                    cr.append(_col(_mixc(_mixc(lo, tone, min(1.0, 0.25 + 1.6 * f)), hi, 0.5 * f * f), e))
-                PL.append(pr); NL.append(nr); CL.append(cr)
-            self._put(_grid_np(PL, NL, CL, True, "lock"), H, "hair")
-
-        def tone():
-            q = rnd()
-            return hair if q < 0.5 else (_mixc(hair, hi, 0.7) if q < 0.8 else _mixc(hair, lo, 0.5))
-
-        def fan(count, lon, lat, dlon, dlat, r, lift, curve=0.0, m=6, root=0.55):
-            """Evenly spread locks: lon / lat start ranges, dlon / dlat travel ranges, sideways curve."""
-            for k in range(count):
-                u = (k + 0.5) / count
-                a0 = mid + _lerp(lon[0], lon[1], u) + rnd(-0.05, 0.05)
-                b0 = rnd(*lat)
-                da, db, c = rnd(*dlon), rnd(*dlat), rnd(-0.5, 0.5) * 0.10 + curve
-                path = [(a0 + da * f + c * math.sin(math.pi * f), b0 + db * f) for f in (i / (m - 1) for i in range(m))]
-                lock(path, rnd(*r), rnd(*lift), tone(), root)
-
-        if style in ("crop", "swept", "quiff"):                          # short sides and back, combed down
-            fan(13, (1.70, TAU - 1.70), (0.66, 0.90), (-0.10, 0.10), (-0.62, -0.42), (0.0110, 0.0140), (-0.0005, 0.0010))
-            fan(11, (1.90, TAU - 1.90), (0.98, 1.20), (-0.15, 0.15), (-0.55, -0.38), (0.0120, 0.0150), (0.0, 0.0015))
-            fan(5, (0.95, 1.65), (0.70, 0.86), (-0.02, 0.12), (-0.34, -0.22), (0.0100, 0.0120), (0.0, 0.0010))
-            fan(5, (-0.95, -1.65), (0.70, 0.86), (-0.12, 0.02), (-0.34, -0.22), (0.0100, 0.0120), (0.0, 0.0010))
-        if style == "crop":                                              # tousled top, fringe falling forward
-            low = 0.61 if headband else 0.52
-            fan(9, (-2.2, 2.2), (1.30, 1.45), (-0.30, 0.30), (-0.45, -0.30), (0.0125, 0.0150), (0.0010, 0.0040))
-            fan(11, (-1.25, 1.25), (1.12, 1.30), (0.05, 0.30), (-0.42, -0.30), (0.0125, 0.0155), (0.0020, 0.0060))
-            fan(12, (-1.05, 1.05), (0.96, 1.08), (0.04, 0.22), (low - 1.02, low - 0.94), (0.0110, 0.0140), (0.0030, 0.0080), 0.05)
-            fan(7, (-0.75, 0.75), (0.86, 0.94), (-0.20, 0.05), (low - 0.93, low - 0.84), (0.0090, 0.0115), (0.0050, 0.0100), -0.04)
-        elif style == "quiff":                                           # brushed up and back from the forehead
-            fan(9, (-2.6, 2.6), (1.40, 1.48), (-0.20, 0.20), (-0.50, -0.35), (0.0125, 0.0150), (0.0, 0.0020))
-            for row, (la, up) in enumerate(((1.00, 0.44), (0.84, 0.42), (0.68, 0.38))):
-                fan(11 - row, (0.85, -0.80), (la, la + 0.05), (-0.50, -0.25), (up, up + 0.12), (0.0110, 0.0140),
-                    (0.0060, 0.0150), -0.05, 7, 0.20)
-        else:                                                            # parted: locks leave the parting to both sides
-            p0 = self.PART[style]
-            long_ = style == "curtain"
-            for la in (0.62, 0.74, 0.88, 1.02, 1.16, 1.30):
-                far, near = (rnd(0.95, 1.15), rnd(0.80, 0.95))
-                drop = 0.48 if long_ else 0.16
-                for sg, reach in ((-1, far * (1.0 if long_ else 1.45)), (1, near if long_ else near * 0.75)):
-                    for q in range(3 if sg < 0 or long_ else 2):
-                        b0 = la + rnd(-0.04, 0.04)
-                        r1 = reach * rnd(0.80, 1.15)
-                        d1 = drop * rnd(0.75, 1.25) + (0.0 if long_ or sg < 0 else 0.22)
-                        path = [(mid + p0 + sg * (0.03 + r1 * f), b0 - 0.05 * q + 0.10 * math.sin(math.pi * f) * (sg < 0 or long_)
-                                 - d1 * f ** 1.6) for f in (i / 6.0 for i in range(7))]
-                        lock(path, rnd(0.0115, 0.0150), rnd(0.0010, 0.0050), tone())
-            if long_:                                                    # length over the ears and the neck
-                for a0, a1 in ((1.15, 2.05), (-1.15, -2.05)):
-                    fan(8, (a0, a1), (0.45, 0.62), (-0.06, 0.06), (-0.52, -0.38), (0.0125, 0.0150), (0.0020, 0.0060))
-                fan(12, (2.05, TAU - 2.05), (0.35, 0.60), (-0.08, 0.08), (-0.85, -0.70), (0.0130, 0.0160), (0.0010, 0.0050))
-                fan(11, (1.70, TAU - 1.70), (0.95, 1.15), (-0.10, 0.10), (-0.70, -0.50), (0.0130, 0.0160), (0.0, 0.0020))
-            else:                                                        # swept fringe over the forehead
-                fan(7, (0.42, -0.65), (0.70, 0.78), (-0.55, -0.40), (-0.16, -0.08), (0.0110, 0.0135), (0.0030, 0.0070), 0.0, 7)
-
-    def _model_headband(self, H, P, style, headband):
-        skull = self._head_prof()[1]
-        depth, _ = self._hair_depth(style)
-        stripe = P["shirt"] if _cdist(P["shirt"], headband) > 0.25 else P["accent"]
-        hb = _col(headband)
-        HALF, n = 0.100, 48
-
-        def centre(lon):
-            return 0.455 + 0.050 * (1.0 - math.cos(_wrap_pi(lon - math.pi / 2))) * 0.5
-
-        lift = [max(depth(TAU * i / n + d, centre(TAU * i / n) + f * HALF) for d in (-0.12, 0.0, 0.12) for f in (-1.0, 0.0, 1.0))
-                for i in range(n)]
-        lift = [(lift[i - 1] + lift[i] + lift[(i + 1) % n]) / 3.0 + 0.0022 for i in range(n)]
-        # cross-section: (height -1..1, distance factor, normal tilt, colour)
-        dim = _col(hb, 0.72)
-        rows = ((-0.98, -0.4, -90.0, dim), (-1.00, 0.6, -55.0, dim), (-0.90, 1.0, -20.0, hb), (-0.20, 1.12, 0.0, hb), (-0.19, 1.12, 0.0, stripe),
-                (0.05, 1.12, 0.0, stripe), (0.06, 1.12, 0.0, hb), (0.90, 1.0, 20.0, hb), (1.00, 0.6, 55.0, dim), (0.98, -0.4, 90.0, dim))
-        PP, NN, CC = [], [], []
-        for v, f, tilt, c in rows:
-            pr, nr = [], []
-            for i in range(n):
-                lon = TAU * i / n
-                lat = centre(lon) + v * HALF
-                p, nm = skull.pn(lon, lat, lift[i] * min(1.0, f) + 0.0022 * (f - 0.4))
-                north = Vec3(-math.sin(lat) * math.cos(lon), -math.sin(lat) * math.sin(lon), math.cos(lat))
-                q = nm * math.cos(math.radians(tilt)) + north * math.sin(math.radians(tilt))
-                q.normalize()
-                pr.append(p); nr.append(q)
-            PP.append(pr); NN.append(nr); CC.append([c] * n)
-        self._put(_grid_np(PP, NN, CC, True, "band"), H, "band")
-        # knot and two tails at the back
-        lon = -math.pi / 2
-        kp, kn = skull.pn(lon, centre(lon), lift[n * 3 // 4] + 0.003)
-        self._put(_ell(0.0095, 0.0065, 0.0105, 12, 8, hb, "knot"), H, "band", pos=kp + kn * 0.002)
-        for s, dz, dy in ((1, -0.054, -0.026), (-1, -0.066, -0.020)):
-            pts = [kp + kn * 0.002] + [kp + kn * 0.006 + Vec3(s * x, dy * a, dz * b) for x, a, b in (
-                (0.008, 0.45, 0.30), (0.014, 0.85, 0.66), (0.020, 1.00, 1.00))]
-            self._put(_tube(pts, [0.0050, 0.0085, 0.0095, 0.0085], 8, hb, "tail", flat=0.18, up=Vec3(0, -1, 0)), H, "band")
+        _, style, scale = LOOKS.get(number, ("", "spiky" if headband else "swept", (1.08, 1.08, 1.04)))
+        build_head(self, P, headband, style, scale)
