@@ -44,16 +44,17 @@ RED, BLUE = (0.84, 0.13, 0.18, 1), (0.12, 0.36, 0.85, 1)
 WHITE, GOLD = (0.98, 0.98, 0.98, 1), (1.0, 0.82, 0.15, 1)
 # key: side, team, name, shirt, accent, look, foot ring, racket swoosh
 CAST = {
-    "P": (-1, "P", "player", RED, WHITE, dict(number="1", headband=WHITE),
+    "P": (-1, "P", "player", RED, WHITE, dict(number="1", headband=WHITE,
+                                              hair=(0.11, 0.13, 0.22, 1), skin=(0.90, 0.83, 0.78, 1)),
           (1.0, 0.78, 0.15, 0.70), (1.0, 0.9, 0.7, 0.5)),
     "T": (-1, "P", "mate", RED, WHITE, dict(number="2", racket_variant="jade",
-                                            hair=(0.10, 0.07, 0.05, 1), skin=(0.90, 0.72, 0.58, 1)),
+                                            hair=(0.52, 0.20, 0.10, 1), skin=(0.91, 0.86, 0.84, 1)),
           (1.0, 0.55, 0.55, 0.40), (1.0, 0.9, 0.7, 0.4)),
     "A": (1, "A", "cpu", BLUE, GOLD, dict(number="8", racket_variant="crimson",
-                                          hair=(0.22, 0.14, 0.08, 1), skin=(0.86, 0.68, 0.52, 1)),
+                                          hair=(0.90, 0.66, 0.26, 1), skin=(0.79, 0.68, 0.60, 1)),
           (0.3, 0.6, 1.0, 0.45), (0.7, 0.85, 1.0, 0.5)),
     "B": (1, "A", "cpu2", BLUE, GOLD, dict(number="5", racket_variant="ice",
-                                           hair=(0.05, 0.04, 0.04, 1), skin=(0.95, 0.80, 0.68, 1)),
+                                           hair=(0.64, 0.62, 0.80, 1), skin=(0.92, 0.89, 0.91, 1)),
           (0.45, 0.7, 1.0, 0.40), (0.7, 0.85, 1.0, 0.4)),
 }
 PLAYING = ("serve", "rally", "point")

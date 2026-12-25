@@ -9,6 +9,7 @@ from panda3d.core import (
     Point3, Quat, SamplerState, SparseArray, Texture, TransformBlend, TransformBlendTable, UserVertexTransform, Vec3)
 
 from ..boot import tick
+from ..view import shaders as _S
 
 
 SKIN = (0.93, 0.76, 0.62, 1)
@@ -31,8 +32,22 @@ def _cdist(a, b):
 _MATS = {
     "skin": (16.0, 0.10), "jersey": (30.0, 0.22), "shorts": (26.0, 0.20), "sock": (8.0, 0.05),
     "hair": (38.0, 0.26), "shoe": (64.0, 0.46), "sole": (22.0, 0.16), "eye": (120.0, 0.90),
-    "terry": (6.0, 0.04), "band": (10.0, 0.08),
+    "terry": (6.0, 0.04), "band": (10.0, 0.08), "face": (12.0, 0.03), "mane": (26.0, 0.08),
 }
+# materials with their own ambient light: skin and hair are kept bright and soft, the face is almost flat
+_FAR = (0.0, 0.0, 400.0)
+_LIGHTS = {
+    "skin": dict(u_sky=(0.56, 0.56, 0.61), u_ground=(0.43, 0.39, 0.37)),
+    "face": dict(u_sky=(0.70, 0.69, 0.72), u_ground=(0.62, 0.57, 0.56), u_spot0=_FAR, u_spot1=_FAR, u_shadow_on=0.0),
+    "mane": dict(u_sky=(0.66, 0.66, 0.72), u_ground=(0.46, 0.42, 0.44)),
+}
+
+
+def _material(np, mat):
+    """Shader inputs of a material group."""
+    _S.glossy(np, *_MATS[mat])
+    for name, val in _LIGHTS.get(mat, {}).items():
+        np.setShaderInput(name, val)
 
 
 def _sst(a, b, x):
