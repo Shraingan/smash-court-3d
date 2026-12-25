@@ -84,7 +84,7 @@ CELL = (0.28, 0.0, 0.72, 1.0)
 AROUND = ((0, 3.4), (2.4, 2.4), (3.4, 0), (0, -3.4))        # front, 3/4, racket side, back
 
 
-def around(r=1.0, z=1.2, at=0.92, fov=36, views=AROUND):
+def around(r=1.0, z=1.2, at=1.0, fov=66, views=AROUND):
     p = g.player.pos
     out = []
     for dx, dy in views:
@@ -113,9 +113,9 @@ def do_prep():
 def do_body():
     """whole body, bust and shoes of the player, bust of the opponent"""
     pose(1.0)
-    imgs = around(0.9)
-    imgs += around(0.42, 1.65, 1.42, 34)
-    imgs += around(0.45, 0.5, 0.15, 30)
+    imgs = around(1.0)
+    imgs += around(0.42, 1.55, 1.38, 46)
+    imgs += around(0.45, 0.5, 0.15, 44)
     sheet("body", imgs, 4)
 
 
