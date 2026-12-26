@@ -409,7 +409,7 @@ class Game(ShowBase):
         self.ui.show_hud()
         self._update_score_ui()
         self._setup_serve()
-        self.sfx("applause", 0.7)
+        self.sfx("applause", 0.25)               # from far away: nothing may startle at the start of a match
 
     def on_escape(self):
         if self.state in PLAYING:

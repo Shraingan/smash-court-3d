@@ -535,6 +535,32 @@ class Contact(unittest.TestCase):
             c.set_air(None)
 
 
+class Audio(unittest.TestCase):
+    def test_start_of_a_match_is_quiet(self):
+        """Nothing loud or sudden when the start button is pressed."""
+        g, played = game(), []
+        g.sfx, old = (lambda name, volume=1.0, rate=1.0: played.append((name, volume))), g.__dict__.get("sfx")
+        try:
+            g.start_match()
+        finally:
+            del g.sfx
+            if old is not None:
+                g.sfx = old
+        self.assertTrue(all(v <= 0.3 for _, v in played), played)
+
+    def test_strokes_are_crisp(self):
+        """Hits are over at once and bright: little is left below 700 Hz."""
+        from game.audio import sound as S
+        for gen in (S.gen_hit, S.gen_hit_light, S.gen_smash, S.gen_serve):
+            with self.subTest(gen=gen.__name__):
+                x = [v / 32768.0 for v in gen(random.Random(5))]
+                total = sum(v * v for v in x)
+                low = sum(v * v for v in S._lowpass(S._lowpass(x, 700), 700))
+                early = sum(v * v for v in x[:int(0.03 * S.SR)])
+                self.assertLess(low / total, 0.25)
+                self.assertGreater(early / total, 0.85)
+
+
 class Partner(unittest.TestCase):
     """Doubles: every shuttle has somebody who goes for it, whatever the human does."""
 

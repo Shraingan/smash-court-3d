@@ -25,7 +25,7 @@ import threading
 import wave
 from array import array
 
-VERSION = 3
+VERSION = 4
 SR = 32000
 TWO_PI = 2.0 * math.pi
 
@@ -306,52 +306,53 @@ def _sweep(x, centre, q):
 # Racket, shuttle, shoes
 # ---------------------------------------------------------------------------
 
-# string bed (about 1 kHz upwards), frame and shaft: gone after some milliseconds, the cork sits below
-_STRINGS = ((1080, .0065, .55), (1530, .0055, .42), (2190, .0045, .40), (2870, .0036, .30), (3720, .0028, .24),
-            (4850, .0020, .18), (6300, .0014, .12))
+# Tight string bed: a short bright "ping" (about 1.2 kHz and its inharmonic overtones) on top of a very short crack.
+# Hardly anything sits below 700 Hz and the hall answers only faintly: weight and echo would make it a dull "pock".
+_STRINGS = ((1210, .0070, .34), (1890, .0062, .40), (2760, .0058, .52), (3880, .0048, .46), (5150, .0036, .34),
+            (6900, .0024, .20), (9100, .0015, .12))
 
 
 def gen_hit(rng):
-    """Clear, lift, drive: a dry, full 'pock'."""
-    n = _n(0.42)
+    """Clear, lift, drive: a dry, crisp 'pak'."""
+    n = _n(0.26)
     raw = _noise(n, rng)
-    x = _mul(_bandpass(raw, 1900 * rng.uniform(0.9, 1.1), 0.5), _decay(n, 0.0050, 0.0004), 1.5)
-    _add(x, _mul(_highpass(raw, 4200), _decay(n, 0.0016, 0.0002)), 0.45)
-    _add(x, _modes(n, rng, _STRINGS), 0.75)
-    _add(x, _modes(n, rng, ((330, .0085, .5), (610, .0070, .4))), 0.8)
-    return _finalize(_hall(_lowpass(x, 7000), rng, 0.42), fade_in=0.0004, fade_out=0.05)
+    x = _mul(_highpass(_highpass(raw, 2600), 2600), _decay(n, 0.0016, 0.0002), 0.85)
+    _add(x, _mul(_bandpass(raw, 3100 * rng.uniform(0.93, 1.07), 0.7), _decay(n, 0.0034, 0.0003)), 1.1)
+    _add(x, _modes(n, rng, _STRINGS, 0.03, 0.0002), 0.85)
+    _add(x, _modes(n, rng, ((520, .0060, .5), (840, .0050, .4))), 0.45)
+    return _finalize(_hall(x, rng, 0.16, 0.09, 4200.0), fade_in=0.0002, fade_out=0.05)
 
 
 def gen_hit_light(rng):
-    """Net shot, drop, block: the shuttle only touches the strings."""
-    n = _n(0.26)
+    """Net shot, drop, block: the shuttle only touches the strings, a small clear 'tick'."""
+    n = _n(0.18)
     raw = _noise(n, rng)
-    x = _mul(_bandpass(raw, 1500 * rng.uniform(0.9, 1.1), 0.6), _decay(n, 0.0034, 0.0008), 1.2)
-    _add(x, _modes(n, rng, _STRINGS[:4], attack=0.0009), 0.60)
-    _add(x, _modes(n, rng, ((420, .0070, .5), (760, .0050, .35)), attack=0.0009), 0.9)
-    return _finalize(_hall(_dull(x, 4200, 2), rng, 0.28), fade_in=0.0006, fade_out=0.04)
+    x = _mul(_bandpass(raw, 2500 * rng.uniform(0.92, 1.08), 0.7), _decay(n, 0.0024, 0.0005), 0.9)
+    _add(x, _modes(n, rng, _STRINGS[:5], 0.03, 0.0005), 0.80)
+    _add(x, _modes(n, rng, ((560, .0060, .5), (900, .0050, .4)), attack=0.0006), 0.45)
+    return _finalize(_hall(_lowpass(x, 6500), rng, 0.12, 0.08, 3600.0), fade_in=0.0004, fade_out=0.04)
 
 
 def gen_smash(rng):
-    """The shuttle is crushed on the strings: a whip crack with weight below, answered by the whole hall."""
-    n = _n(0.75)
+    """The shuttle is crushed on the strings: a whip crack, bright and dense, with a touch of weight below."""
+    n = _n(0.50)
     raw = _noise(n, rng)
-    x = _mul(_highpass(raw, 2600), _decay(n, 0.0030, 0.0002), 1.3)
-    _add(x, _mul(_bandpass(raw, 1500 * rng.uniform(0.92, 1.08), 0.45), _decay(n, 0.0075, 0.0003)), 2.3)
-    _add(x, _modes(n, rng, _STRINGS), 0.8)
-    _add(x, _modes(n, rng, ((195, .010, .45), (310, .009, .5), (560, .007, .5), (840, .006, .45))), 0.8)
+    x = _mul(_highpass(_highpass(raw, 2200), 2200), _decay(n, 0.0032, 0.0001), 1.7)
+    _add(x, _mul(_bandpass(raw, 2500 * rng.uniform(0.94, 1.06), 0.55), _decay(n, 0.0060, 0.0002)), 2.0)
+    _add(x, _modes(n, rng, _STRINGS, 0.03, 0.0002), 1.1)
+    _add(x, _modes(n, rng, ((330, .0080, .5), (560, .0065, .5), (820, .0055, .5))), 0.75)
     t = math.tanh
-    x = [t(v * 1.9) for v in x]
-    return _finalize(_hall(_lowpass(x, 8000), rng, 0.50, 0.17, 2800.0), fade_in=0.0003, fade_out=0.10)
+    x = [t(v * 1.6) for v in x]
+    return _finalize(_hall(x, rng, 0.26, 0.13, 3800.0), fade_in=0.0002, fade_out=0.10)
 
 
 def gen_serve(rng):
-    n = _n(0.30)
+    n = _n(0.20)
     raw = _noise(n, rng)
-    x = _mul(_bandpass(raw, 1600, 0.6), _decay(n, 0.0042, 0.0006), 1.3)
-    _add(x, _modes(n, rng, _STRINGS[:5], attack=0.0006), 0.65)
-    _add(x, _modes(n, rng, ((380, .0080, .5), (690, .0060, .4))), 0.8)
-    return _finalize(_hall(_dull(x, 5500, 2), rng, 0.35), fade_in=0.0005, fade_out=0.04)
+    x = _mul(_bandpass(raw, 2700, 0.7), _decay(n, 0.0028, 0.0004), 1.0)
+    _add(x, _modes(n, rng, _STRINGS[:6], 0.03, 0.0003), 0.80)
+    _add(x, _modes(n, rng, ((540, .0060, .5), (880, .0050, .4))), 0.45)
+    return _finalize(_hall(_lowpass(x, 8000), rng, 0.14, 0.08, 3800.0), fade_in=0.0003, fade_out=0.04)
 
 
 def gen_swing(rng):
@@ -451,13 +452,14 @@ def _claps(n, rng, env, count):
         kinds.append((k, _lowpass(k, 1700)))
     x = _zeros(n)
     dur = n / SR
-    people = [(rng.uniform(0.0, 0.3), rng.uniform(0.17, 0.29), rng.choice(kinds), rng.random() ** 3) for _ in range(count)]
+    people = [(rng.uniform(0.0, 0.3), rng.uniform(0.17, 0.29), rng.choice(kinds), 0.5 * rng.random() ** 2)
+              for _ in range(count)]                # nobody claps right next to the ear: that would be a bang
     for start, beat, (near, far), dist in people:       # everybody claps in a rhythm of his own
         t = start
         while t < dur - 0.04:
             e = env(t)
             if rng.random() < e * 1.3:
-                _add(x, near if dist > 0.45 else far, (0.10 + dist) * (0.4 + 0.6 * e) * rng.uniform(0.7, 1.1), _n(t))
+                _add(x, near if dist > 0.30 else far, (0.10 + dist) * (0.4 + 0.6 * e) * rng.uniform(0.7, 1.1), _n(t))
             t += beat * rng.uniform(0.90, 1.10)
     return x
 
@@ -576,7 +578,7 @@ def gen_click(rng):
     n = _n(0.05)
     x = _mul(_bandpass(_noise(n, rng), 2100, 0.9), _decay(n, 0.0020, 0.0004), 1.0)
     _add(x, _modes(n, rng, ((620, .006, .6), (1350, .004, .4)), 0.0), 0.8)
-    return _finalize(x, peak_db=-7.0, fade_in=0.0005, fade_out=0.01)
+    return _finalize(x, peak_db=-15.0, fade_in=0.0005, fade_out=0.01)
 
 
 def gen_hover(rng):
