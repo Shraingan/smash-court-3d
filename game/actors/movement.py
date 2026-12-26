@@ -37,7 +37,8 @@ class Movement:
         a.sprinting = sprint
         if want.lengthSquared() > 0:
             g.hitting.run_off(a)
-        self.accel(a, self._assist(a, want, vmax), dt, C.ACCEL)
+        v = self._assist(a, want, vmax)
+        self.accel(a, v, dt, C.HUMAN_BRAKE if (v - a.vel).dot(a.vel) < 0.0 else C.HUMAN_ACCEL)
         if sprint:
             a.stamina = max(0.0, a.stamina - C.SPRINT_DRAIN * dt)
 
@@ -94,7 +95,7 @@ class Movement:
         v = (want * (1.0 - w) + dn * w)
         v.normalize()
         # ease into the spot instead of overrunning it
-        return v * min(vmax, max(1.2, dist * 7.5) if dist < 0.7 else vmax)
+        return v * min(vmax, max(1.6, dist * 13.0) if dist < 0.42 else vmax)
 
     # ------------------------------------------------------------------ integration
     def accel(self, a, target_v, dt, acc):

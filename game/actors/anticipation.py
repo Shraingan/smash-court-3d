@@ -37,7 +37,7 @@ def _intent_prep(a, p, kind):
 def drive(g, a):
     """Set readiness and racket preparation of one character for this frame."""
     c = a.char
-    ready, kind, w, receive = 1.0, None, 0.0, False
+    ready, kind, w, receive, intent = 1.0, None, 0.0, False, None
     if g.state in ("point", "end"):
         ready = 0.1
     elif g.state == "menu":
@@ -56,12 +56,14 @@ def drive(g, a):
         intent = getattr(a, "intent", None)
         if intent:
             if t <= 1.5:
-                kind, w = _intent_prep(a, p, intent.get("kind")), max(0.0, min(1.0, (1.5 - t) / 0.4))
+                kind, w = _intent_prep(a, p, intent.get("kind")), 1.0
         elif t <= 0.95:
             kind, w = _prep(a, p), max(0.0, min(1.0, (0.95 - t) / 0.5))
+            if a is g.player:
+                w *= 0.55                               # the rest follows visibly when the key is pressed
     if a is g.player and g.first_person:
         # own racket waits low at the side of the view and comes up only for the stroke
         ready *= 0.25
         w = max(0.0, w - 0.45) if kind in ("oh", "bh_oh") else w * 0.6
     c.set_readiness(ready, receive and not (a is g.player and g.first_person))
-    c.set_prep(kind, w)
+    c.set_prep(kind, w, quick=bool(intent))

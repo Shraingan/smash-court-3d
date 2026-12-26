@@ -262,13 +262,17 @@ class Hitting:
             return
         if self.incoming(a):
             clip, eta = self._plan(a, it["kind"])
-            if eta is None or eta > (C.CHARGE_WINDOW if it["held"] >= C.CHARGE_PRESS else C.SWING_WINDOW):
+            if eta is None or eta > (C.CHARGE_WINDOW if it["held"] >= C.CHARGE_PRESS else self._window(a, clip)):
                 return
         elif not it["air"] or self._opponent_strikes(a) < 0.8 * C.INPUT_BUFFER:
             return
         else:                                   # nothing to hit: a quick practice swing
             clip = shots.clip_for(it["kind"], 1.3 if it["kind"] == "drive" else 2.5, 0.3, a.jump is not None)
         self._begin(a, it["kind"], clip, it["aim"], it["charge"], not self.incoming(a))
+
+    def _window(self, a, clip):
+        """Seconds before contact at which a swing has to start to be played at its natural speed."""
+        return max(C.MIN_SWING, (CLIPS[clip].contact - a.char.prepared(clip)) / C.SWING_PACE)
 
     def _begin(self, a, kind, clip, aim, charge=0.0, air=False):
         if kind == "smash" and a.stamina < C.COST["smash"]:
@@ -278,7 +282,9 @@ class Hitting:
         a.intent = self.last_kind = None
         a.pending = self._new_swing(kind, clip, kind == "smash" and not air, aim, air)
         a.pending["charge"] = charge if kind == "smash" else 0.0
+        ready = 0.0 if air else a.char.prepared(clip)
         a.char.play(clip, C.AIR_SWING_SPEED if air else 1.0)
+        a.char.clip_t = ready                   # the racket is up already: go on from there
         if air:
             self.g.sfx("hover", 0.3)
 
@@ -547,7 +553,7 @@ class Hitting:
         if pend["due"]:
             c.clip_speed = left / dt if left > 0.0 else 0.35
         elif left > C.WHIP_TIME and not pend["fixed"]:
-            if human and eta > C.SWING_WINDOW + 0.12:       # K let go early, or the shuttle got away: run on, swing in time
+            if human and eta > C.SWING_BACK:       # K let go early, or the shuttle got away: run on, swing in time
                 a.intent = dict(kind=pend["kind"], aim=pend["aim"], t=0.0, held=0.0, charge=pend["charge"], air=False,
                                 left=C.INPUT_BUFFER)
                 a.pending = c.clip = None

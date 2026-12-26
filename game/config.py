@@ -46,26 +46,30 @@ SWING_WAIT = 0.8             # computer: a swing with no shuttle on its way expi
 SWING_LOOKAHEAD = 1.35       # how far ahead the meeting point of racket and shuttle is searched
 
 # ---- the human's keys (simulated seconds)
-SWING_WINDOW = 0.42          # the swing starts this long before contact; pressed earlier it waits as an intent
+SWING_PACE = 0.95            # the swing starts so late that it is played at this speed (1 = as animated): the racket
+                             # goes up at once, the stroke itself never drags.  Pressed earlier it waits as an intent
+SWING_BACK = 0.45            # K let go with more time than this left: back to an intent, run on
 CHARGE_WINDOW = 0.75         # ... with K held down: time to load and charge a smash
 CHARGE_PRESS = 0.10          # K held longer than this (real time) is a charge, shorter is a tap
 WHIP_TIME = 0.06             # last part of the swing: always at full speed, no longer changeable
 LATE_CONTACT = 0.10          # the shuttle can still be hit this long after the ideal contact moment
-FOLLOW_CANCEL = 0.10         # after contact: from now on a new shot may start ...
-RUN_CANCEL = 0.17            # ... and running breaks off the follow-through
+FOLLOW_CANCEL = 0.08         # after contact: from now on a new shot may start ...
+RUN_CANCEL = 0.11            # ... and running breaks off the follow-through
 AIR_SWING_SPEED = 1.2
 INPUT_BUFFER = 0.40          # a key pressed a little too early is kept this long
 SERVE_BUFFER = 0.80          # ... and during the own serve
 AIR_BUFFER = 0.25            # jump / dive pressed this long before landing
-SWING_RUN, CHARGE_RUN = 0.72, 0.58      # running speed during the backswing / while charging
+SWING_RUN, CHARGE_RUN = 0.92, 0.72      # running speed during the backswing / while charging
 
 # ---------------------------------------------------------------- movement
 RUN_SPEED = 5.4
 SPRINT = 1.28
-ACCEL = 30.0
+ACCEL = 30.0                 # computer players
+HUMAN_ACCEL = 58.0           # the human: legs answer the keys at once ...
+HUMAN_BRAKE = 85.0           # ... and stop or turn round even faster
 AIR_ACCEL = 5.0              # little steering while airborne
 JUMP_H = 0.55                # apex height (m)
-JUMP_CROUCH = 0.075          # loading time before take-off
+JUMP_CROUCH = 0.055          # loading time before take-off
 JUMP_G = 9.81
 LAND_LAG = 0.14              # seconds of reduced speed after landing
 

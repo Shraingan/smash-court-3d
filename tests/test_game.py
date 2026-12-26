@@ -178,12 +178,50 @@ class Feel(unittest.TestCase):
 
     def test_press_in_time_swings_at_once(self):
         self.incoming()
-        self.step(200, lambda: self.eta() < 0.36)
+        self.step(200, lambda: self.eta() < 0.21)
         self.g.on_shot("clear")
         self.step(1)
         self.assertEqual(self.names(), "clear")
         self.assertIsNotNone(self.step(60, self.played))
         self.assertLess(self.longest, 0.02)
+
+    def test_racket_answers_the_key_at_once(self):
+        """Pressed far too early the swing waits, but the racket visibly goes up within a tenth of a second."""
+        c = self.g.player.char
+        self.incoming()
+        self.step(200, lambda: self.eta() < 0.8)
+        old = c.sweet.getPos(c.root)
+        self.g.on_shot("clear")
+        self.step(6)
+        self.assertGreater((c.sweet.getPos(c.root) - old).length(), 0.25)
+
+    def test_swing_is_never_slow_motion(self):
+        """However early the key comes, the stroke itself runs at its natural speed."""
+        for shot, kind, target in (("clear", "clear", (0.2, -4.6)), ("clear", "drop", (0.2, -4.6)),
+                                   ("drive", "drive", (0.4, -5.0)), ("net", "clear", (0.4, -1.2))):
+            for lead in (0.9, 0.5, 0.35, 0.25):
+                with self.subTest(shot=shot, lead=lead):
+                    self.setUp()
+                    self.incoming(shot, target, (0, 3.0, 2.2) if shot != "net" else (0, 1.2, 1.0))
+                    self.step(200, lambda: self.eta() < lead)
+                    self.g.on_shot(kind)
+                    self.assertIsNotNone(self.step(200, self.swinging))
+                    n = self.step(200, self.played)
+                    self.assertIsNotNone(n)
+                    self.assertLess(n / 60.0, 0.40)       # real seconds from the first movement to contact
+
+    def test_legs_answer_the_keys_at_once(self):
+        from panda3d.core import KeyboardButton as K
+        a, top = self.g.player, 5.4
+        self.down = {str(K.asciiKey("d"))}
+        self.step(9)
+        self.assertGreater(a.vel.x, 0.9 * top)
+        self.down = {str(K.asciiKey("a"))}
+        self.step(13)
+        self.assertLess(a.vel.x, -0.9 * top)
+        self.down = set()
+        self.step(6)
+        self.assertLess(a.vel.length(), 0.3)
 
     def test_early_press_costs_no_precision(self):
         seen = []

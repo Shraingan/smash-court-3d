@@ -32,6 +32,12 @@ DIVE_LEAD = 0.09       # s: a dive needs this long to lead the racket all the wa
 HIP_SHIFT = 0.42       # m: how far the hips may move sideways / forward to help the racket reach the shuttle
 LEAN = 24.0            # deg: ... and how far the trunk may lean for it
 STRETCH = 1.9          # m: largest correction of the racket head
+PREP_CALM, PREP_QUICK = 11.0, 26.0           # 1/s: how fast the racket is set while reading the shuttle / once the key is down
+# stance each stroke grows out of, and how far into the clip that stance already is
+CLIP_PREP = {"clear": "oh", "smash": "oh", "jump_smash": "oh", "drop": "oh", "bh_high": "bh_oh", "drive": "fh",
+             "bh_drive": "bh", "lift": "fh_low", "net": "fh_low", "bh_lift": "bh_low"}
+PREP_DONE = {"clear": 0.07, "smash": 0.07, "jump_smash": 0.06, "drop": 0.07, "bh_high": 0.055, "drive": 0.06,
+             "bh_drive": 0.06, "lift": 0.09, "net": 0.09, "bh_lift": 0.09}
 LUNGES = ("lift", "net", "bh_lift")          # racket-foot lunge lands with the stroke
 EMOTES = ("cheer", "sad")
 SERVES = ("serve_high", "serve_short")
@@ -93,14 +99,14 @@ class Character(PlayerBody):
         self._recv = 0.0               # 1 = serve-receive stance instead of the rally base
         self._recv_tgt = 0.0
         self._prep_tgt = (None, 0.0)
-        self._prep_w = {k: _Spring(11.0) for k in PREP}
+        self._prep_w = {k: _Spring(PREP_CALM) for k in PREP}
         self._split_t = None
         # body dynamics
         self._idle_t = 0.37 * (sum(map(ord, self.root.getName())) % 17)    # nobody bounces in step
         self._heel = {"R": 0.0, "L": 0.0}     # light heels while waiting (m above the floor)
-        self._hip_yaw = _Spring(12.0, 0.95)
-        self._lean_p = _Spring(10.0, 0.85)
-        self._lean_r = _Spring(10.0, 0.85)
+        self._hip_yaw = _Spring(18.0, 0.95)
+        self._lean_p = _Spring(15.0, 0.85)
+        self._lean_r = _Spring(15.0, 0.85)
         self._bob = _Spring(17.0, 0.50)
         self._clip_k = 0.0
         self._run_k = 0.0
@@ -165,9 +171,18 @@ class Character(PlayerBody):
         self._ready_tgt = _c01(r)
         self._recv_tgt = 1.0 if receive else 0.0
 
-    def set_prep(self, kind, w=1.0):
-        """Pre-set the racket for the incoming shot: kind in PREP (oh, bh_oh, fh, bh, fh_low, bh_low) or None."""
+    def set_prep(self, kind, w=1.0, quick=False):
+        """Pre-set the racket for the incoming shot: kind in PREP (oh, bh_oh, fh, bh, fh_low, bh_low) or None.
+        quick: the shot has been chosen, the racket snaps up."""
         self._prep_tgt = (kind if kind in PREP else None, _c01(w))
+        for sp in self._prep_w.values():
+            sp.w = PREP_QUICK if quick else PREP_CALM
+
+    def prepared(self, name):
+        """Time inside clip `name` that the raised racket has already covered (0 = has to start from the stance)."""
+        if self.clip is not None:
+            return 0.0
+        return PREP_DONE.get(name, 0.0) * smooth(self._prep_w[CLIP_PREP[name]].x) if name in CLIP_PREP else 0.0
 
     def split_step(self):
         """Small unweighting hop as the opponent strikes."""
@@ -297,12 +312,12 @@ class Character(PlayerBody):
             raw = (lv - self._prev_lv) / max(dt, 1e-3)
             raw.x = _clamp(raw.x, -18.0, 18.0)
             raw.y = _clamp(raw.y, -18.0, 18.0)
-            self._acc += (raw - self._acc) * min(1.0, dt * 9.0)
+            self._acc += (raw - self._acc) * min(1.0, dt * 14.0)
             self._prev_lv = Vec3(lv)
         ck = self._clip_k
         loose = 1.0 - 0.80 * ck                 # how much the free-movement layers may bend the stroke
         run = _ss(0.8, 4.2, speed) * (0.0 if free else 1.0)
-        self._run_k += (run - self._run_k) * min(1.0, dt * 10.0)
+        self._run_k += (run - self._run_k) * min(1.0, dt * 16.0)
         run = self._run_k
         air = self._air
         grounded = air is None and not free and not (clip is not None and clip.jump is not None
