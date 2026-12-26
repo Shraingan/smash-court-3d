@@ -546,7 +546,36 @@ class Audio(unittest.TestCase):
             del g.sfx
             if old is not None:
                 g.sfx = old
-        self.assertTrue(all(v <= 0.3 for _, v in played), played)
+        self.assertTrue(played)
+        from game.audio import sound as S
+        rng = random.Random(42)
+        tables = {k: S._vowel_table(v, rng) for k, v in S._VOWELS.items()}
+        for name, volume in played:                 # what really comes out of the loudspeaker
+            x = [v / 32768.0 * volume for v in (S._CROWD[name](random.Random(5), tables) if name in S._CROWD
+                                                else S._SIMPLE[name](random.Random(5)))]
+            w = S.SR // 10
+            parts = [(sum(v * v for v in x[i:i + w]) / w) ** 0.5 for i in range(0, max(1, len(x) - w), w)]
+            self.assertLess(parts[0], 0.01, name)
+            self.assertLess(max(parts), 0.045, name)
+            self.assertLess(max(map(abs, x)), 0.25, name)
+
+    def test_crowd_swells_and_stays_behind_the_rackets(self):
+        """No bang at the beginning, never louder than quiet background, no stacked clipping at the end of a match."""
+        from game.audio import sound as S
+        rng = random.Random(42)
+        tables = {k: S._vowel_table(v, rng) for k, v in S._VOWELS.items()}
+
+        def rms(x):
+            return (sum(v * v for v in x) / len(x)) ** 0.5
+        for gen in (S.gen_cheer, S.gen_applause, S.gen_ooh, S.gen_groan):
+            with self.subTest(gen=gen.__name__):
+                x = [v / 32768.0 for v in gen(random.Random(5), tables)]
+                w = S.SR // 10
+                parts = [rms(x[i:i + w]) for i in range(0, len(x) - w, w)]
+                self.assertLess(parts[0], 0.25 * max(parts))
+                self.assertGreater(parts.index(max(parts)), 1)
+                self.assertLess(max(parts), 0.10)
+                self.assertLess(max(map(abs, x)), 0.46)
 
     def test_strokes_are_crisp(self):
         """Hits are over at once and bright: little is left below 700 Hz."""

@@ -409,7 +409,7 @@ class Game(ShowBase):
         self.ui.show_hud()
         self._update_score_ui()
         self._setup_serve()
-        self.sfx("applause", 0.25)               # from far away: nothing may startle at the start of a match
+        self.sfx("applause", 0.6)                # swells from far away: nothing may startle at the start
 
     def on_escape(self):
         if self.state in PLAYING:
@@ -550,7 +550,7 @@ class Game(ShowBase):
             stats["AI 最终水平"] = "%d%%" % int(30 + ctl.skill * 70)
         self.ui.show_end(w == "P", stats, self.start_match, self._enter_menu)
         self.sfx("cheer", 1.0)
-        self.sfx("applause", 0.9)
+        self.sfx("applause", 0.6)
 
     def _update_score_ui(self):
         m = self.match

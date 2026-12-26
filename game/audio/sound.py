@@ -25,7 +25,7 @@ import threading
 import wave
 from array import array
 
-VERSION = 4
+VERSION = 8
 SR = 32000
 TWO_PI = 2.0 * math.pi
 
@@ -33,7 +33,7 @@ TWO_PI = 2.0 * math.pi
 TAKES = {"hit": 5, "hit_light": 5, "smash": 4, "serve": 2, "net": 2, "land": 2, "swing": 4, "squeak": 6, "step": 5,
          "slide": 2, "cheer": 2, "applause": 2, "ooh": 2, "groan": 2}
 VARY = 0.035              # natural sounds: random change of the playing speed
-AMBIENT_VOLUME = 0.40     # relative playback volume of the ambient loop
+AMBIENT_VOLUME = 0.26     # relative playback volume of the ambient loop
 
 
 # ---------------------------------------------------------------------------
@@ -258,7 +258,9 @@ _ECHOES = ((0.0113, 0.30), (0.0171, 0.24), (0.0237, 0.26), (0.0319, 0.17), (0.04
 
 
 def _hall(x, rng, wet, tail=0.16, dark=2600.0):
-    """Impact x as heard in the hall: first echoes from floor, walls and stands, then a short diffuse tail."""
+    """Impact x as heard in the hall: first echoes from floor, walls and stands, then a short diffuse tail.
+    Only for impacts: the tail starts at once with the energy of all of x.  Under a long sound (the crowd) that is a
+    bang at the beginning, use _distant() there."""
     n = len(x)
     soft = _lowpass(x, dark)
     out = list(x)
@@ -490,11 +492,29 @@ def _voices(x, rng, tables, count, names, span, dur, pitch, glide, env, level):
 
 
 def _burst(up, hold, down):
+    """Swells, holds, fades.  A crowd needs a good part of a second to rise: anything faster is an explosion."""
     def env(t):
         if t < up:
-            return (t / up) ** 1.5
+            return 0.5 - 0.5 * math.cos(math.pi * t / up)
         return 1.0 if t < hold else max(0.0, 1.0 - (t - hold) / down) ** 1.7
     return env
+
+
+def _distant(x, rng, dark, level_db, fade_out):
+    """The crowd as heard from the court: dark, blurred by the hall, and levelled by loudness instead of peak, so that
+    it stays behind the sound of the rackets.  level_db: RMS of its loudest tenth of a second."""
+    x = _dull(x, dark, 2)
+    soft = _lowpass(x, 1600.0)
+    for k in range(14):                                 # late echoes, they follow the swell of the sound itself
+        t = 0.02 + 0.40 * (k + rng.random()) / 14
+        _add(x, soft, 0.30 * math.exp(-t / 0.16) * rng.choice((-1.0, 1.0)), _n(t))
+    x = _highpass(x, 140)
+    w = _n(0.1)
+    top = max(sum(v * v for v in x[i:i + w]) / w for i in range(0, max(1, len(x) - w), w // 2))
+    g = 10.0 ** (level_db / 20.0) / math.sqrt(top + 1e-12)
+    peak = 0.45                                         # single shouts and claps are rounded off
+    x = [peak * math.tanh(v * g / peak) for v in x]
+    return _finalize(x, 20.0 * math.log10(max(abs(v) for v in x)), fade_in=0.30, fade_out=fade_out)     # single voices start fast: all rise together
 
 
 _OPEN = ((620, 1.3, 1.0), (1080, 1.8, 0.75), (2500, 2.0, 0.22))
@@ -504,39 +524,39 @@ _ROUND = ((430, 1.5, 1.0), (820, 2.0, 0.55), (2300, 2.0, 0.08))
 def gen_cheer(rng, tables):
     """Point won: a shout goes up and turns into applause."""
     n = _n(3.0)
-    shout, clap = _burst(0.16, 0.65, 1.5), _burst(0.55, 1.3, 1.65)
+    shout, clap = _burst(0.60, 0.95, 1.7), _burst(1.0, 1.5, 1.45)
     x = _roar(n, rng, shout, _OPEN)
-    _voices(x, rng, tables, 46, ("ah", "ah", "eh", "oh"), (0.0, 0.5), (0.45, 1.1), (150, 235), (0.85, 1.25), shout, 0.085)
+    _voices(x, rng, tables, 46, ("ah", "ah", "eh", "oh"), (0.05, 0.9), (0.45, 1.1), (140, 205), (0.88, 1.15), shout, 0.070)
     x = _dull(x, 3200, 2)
     _add(x, _claps(n, rng, clap, 90), 0.62)
-    return _finalize(_hall(_dull(x, 5000, 2), rng, 0.30, 0.3), fade_in=0.01, fade_out=0.15)
+    return _distant(x, rng, 2600, -23.0, 0.25)
 
 
 def gen_applause(rng, tables):
     n = _n(3.2)
-    x = _claps(n, rng, _burst(0.45, 1.5, 1.7), 105)
-    _add(x, _dull(_roar(n, rng, _burst(0.4, 1.0, 1.6), _OPEN), 2600, 2), 0.18)
-    return _finalize(_hall(_dull(x, 5000, 2), rng, 0.30, 0.3), fade_in=0.01, fade_out=0.15)
+    x = _claps(n, rng, _burst(0.90, 1.6, 1.6), 105)
+    _add(x, _dull(_roar(n, rng, _burst(0.8, 1.2, 1.6), _OPEN), 2000, 2), 0.18)
+    return _distant(x, rng, 3000, -25.0, 0.25)
 
 
 def gen_ooh(rng, tables):
     """A heavy smash or a dive: the stands gasp."""
     n = _n(1.25)
-    env = _burst(0.14, 0.38, 0.85)
+    env = _burst(0.42, 0.52, 0.80)
     x = _roar(n, rng, env, _ROUND)
     _voices(x, rng, tables, 34, ("oh", "oh", "oo"), (0.0, 0.16), (0.5, 1.0), (125, 195), (1.02, 1.22), env, 0.10)
-    return _finalize(_hall(_dull(x, 2000), rng, 0.30, 0.3, 1800.0), fade_in=0.02, fade_out=0.15)
+    return _distant(x, rng, 1700, -22.0, 0.20)
 
 
 def gen_groan(rng, tables):
     """Point lost: a disappointed, falling 'ohh' and a little polite clapping."""
     n = _n(2.0)
-    env = _burst(0.18, 0.45, 1.1)
+    env = _burst(0.45, 0.65, 1.15)
     x = _roar(n, rng, env, _ROUND)
     _voices(x, rng, tables, 38, ("oh", "oh", "oo", "ah"), (0.0, 0.22), (0.6, 1.2), (120, 190), (0.68, 0.84), env, 0.10)
     x = _dull(x, 1900)
     _add(x, _claps(n, rng, _burst(0.9, 1.2, 0.8), 14), 0.30)
-    return _finalize(_hall(x, rng, 0.30, 0.3, 1800.0), fade_in=0.02, fade_out=0.2)
+    return _distant(x, rng, 1700, -23.0, 0.25)
 
 
 def gen_ambient(rng, tables):
