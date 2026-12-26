@@ -191,8 +191,9 @@ class AIController:
                 return self._goto(pos, self._cover_point(w, brain, pos), dt, slow=False)
         if self.react_timer > 0:
             self.react_timer -= dt
-            if self.in_smash and self.react_timer < 0.6 * self.p["react"] and self._no_time(w) and self._last_ditch(w, pos):
-                return Vec3(0, 0, 0)         # a reflex: the shuttle would be down before he can think
+            if (brain is not None and w.predict_path and w.sim_time - brain.t_shot > 0.04
+                    and self.react_timer > w.predict_path[-1][0] - w.sim_time - 0.10 and self._last_ditch(w, pos)):
+                return Vec3(0, 0, 0)     # a killed shuttle is down before he has read it: a reflex dive is all there is
             if self.in_smash and self.in_power >= 0.40:
                 # realistic human freeze / split-step while visually reading heavy smash direction
                 return Vec3(0, 0, 0)
@@ -255,12 +256,6 @@ class AIController:
             w.ai_swing(plan["kind"], me)
         stand = plan["stand"]
         return self._goto(pos, stand, dt, slow=False)
-
-    def _no_time(self, w):
-        """The shuttle lands in the court as soon as he has read it: too late for a stroke."""
-        land = w.predicted_land
-        return (land is not None and bool(w.predict_path) and abs(land.x) < 3.05 and abs(land.y) < 6.7
-                and w.predict_path[-1][0] - w.sim_time - self.react_timer < 0.12)
 
     def _last_ditch(self, w, pos):
         """The partner never just watches a shuttle land: too late for a stroke, he throws himself at it."""
@@ -457,10 +452,12 @@ class AIController:
             # heavy charged / jump smash: high forced-error pressure -> decisive winner!
             smash_pressure = min(0.42, 0.03 + 0.36 * (pw ** 1.45) + (0.05 if (self.in_jump_smash and pw >= 0.60) else 0.0))
             p_err += smash_pressure * (1.15 - 0.35 * anticip)
+        doubles = getattr(w, "doubles", False)
+        if doubles and self.me.team == "A":
+            p_err *= C.DOUBLES_ERRORS
         p_err = min(0.88, p_err)
         if random.random() < p_err:
             self.fault = "net" if random.random() < (0.52 if self.in_smash else 0.45) else "out"
-        doubles = getattr(w, "doubles", False)
         if doubles:
             # doubles: hit into the space between / away from both opponents
             opps = [_L(o.pos, self.me.side) for o in self._opponents(w)]

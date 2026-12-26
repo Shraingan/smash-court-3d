@@ -391,9 +391,7 @@ class Hitting:
         c.play(clip)
         a.pending = self._new_swing(kind, clip, charge, [0, 0])
         if kind == "smash":
-            # doubles: two defenders cover the court, it takes harder smashes to score.  Not for the partner: he
-            # would win the points for the human
-            low = 0.35 if g.doubles and a.team == "A" else 0.1
+            low = 0.35 if g.doubles else 0.1    # two defenders cover the court: it takes harder smashes to score
             a.pending["charge"] = min(random.uniform(low, low + 0.25 + g.ctl_of(a).p["smash_p"]),
                                       max(0.0, (a.stamina - C.COST["smash"]) / C.CHARGE_EXTRA))
         return True
@@ -560,7 +558,7 @@ class Hitting:
             c.clip_speed = left / time
         if c.clip_speed > C.SWING_RATE and left > 0.0:
             # too late for a full backswing: start further into the clip, blended from wherever the racket is
-            c.skip_to(c.clip.contact - C.SWING_RATE * time, max(0.05, min(0.10, eta)))
+            c.skip_to(c.clip.contact - C.SWING_RATE * time, max(0.05, min(0.15, eta)))
             c.clip_speed = C.SWING_RATE
         return False
 

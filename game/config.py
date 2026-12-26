@@ -73,12 +73,14 @@ LAND_LAG = 0.14              # seconds of reduced speed after landing
 ASSIST = {"第三人称": dict(range=0.75, speed=1.7, blend=0.18, reach=0.0, lunge=2.9),
           "第一人称": dict(range=1.55, speed=3.0, blend=0.42, reach=0.22, lunge=3.6)}
 AI_LUNGE = 2.7               # same final adjusting step for the computer players
+DOUBLES_ERRORS = 0.50        # doubles: share of their singles errors the opponents make (sets the balance)
 
 # ---------------------------------------------------------------- dive
 DIVE_BURST = 7.4             # initial horizontal lunge speed (m/s)
 DIVE_SOFT = 0.25             # share of it that is left when the shuttle is almost within reach
 DIVE_DUR = 0.94
 DIVE_ACTIVE = 0.42
+DIVE_MIN = 0.10              # s: the racket needs this long to get from the stance to the shuttle
 DIVE_REACH = 0.95            # m: the racket can be led this far from the stretched dive pose
 DIVE_GAP = 0.30              # m: the shuttle is saved when racket head and shuttle really are this close
 

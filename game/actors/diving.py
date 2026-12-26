@@ -60,7 +60,7 @@ class Diving:
         best, least = 1.0, 2.5
         for (t, p, v) in g.predict_path:
             dt = t - g.sim_time
-            if dt < 0.06:
+            if dt < C.DIVE_MIN:
                 continue
             if dt > C.DIVE_ACTIVE:
                 break
@@ -136,7 +136,7 @@ class Diving:
                 self._save(a, d, p)
                 return
         if d["meet"] is None or d["meet"] - g.sim_time > C.WHIP_TIME:
-            d["meet"] = self._meeting(a, d["clip"], max(0.0, 0.05 - t), C.DIVE_ACTIVE - t)
+            d["meet"] = self._meeting(a, d["clip"], max(0.0, C.DIVE_MIN - t), C.DIVE_ACTIVE - t)
         if d["meet"] is None:
             return
         eta = d["meet"] - g.sim_time

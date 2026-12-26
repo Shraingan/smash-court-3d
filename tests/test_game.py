@@ -463,6 +463,39 @@ class Contact(unittest.TestCase):
                         old = w
                     self.assertLess(worst, 0.36)
 
+    def wrist_jump(self, frames, each):
+        """Largest way of the racket wrist in one frame, seen from the body."""
+        c = self.g.player.char
+        old, worst = c.wr["R"].getPos(c.root), 0.0
+        for i in range(frames):
+            each(i)
+            c.update(1 / 75.0, Vec3(0, 0, 0))
+            w = c.wr["R"].getPos(c.root)
+            worst, old = max(worst, (w - old).length()), w
+        return worst
+
+    def test_arm_does_not_jump_at_the_start_of_a_dive(self):
+        c = self.g.player.char
+        for name in ("dive_l", "dive_r", "dive_f"):
+            with self.subTest(clip=name):
+                self.step(30)
+                c.play(name)
+                self.assertLess(self.wrist_jump(8, lambda i: c.reach_for(Vec3(0.5, 0.4, 0.4), max(0.0, 0.04 - i / 75.0))), 0.42)
+                c.clip = None
+
+    def test_body_does_not_jump_when_a_stroke_ends_in_the_air(self):
+        c = self.g.player.char
+        self.step(30)
+        c.play("clear")
+        c.clip_t = 0.60
+        try:
+            self.wrist_jump(6, lambda i: c.set_air(0.5, 0.0, 3.0))
+            self.assertIsNotNone(c.clip)
+            self.assertLess(self.wrist_jump(24, lambda i: c.set_air(0.5, 0.0, 3.0)), 0.2)
+            self.assertIsNone(c.clip)
+        finally:
+            c.set_air(None)
+
 
 class Partner(unittest.TestCase):
     """Doubles: every shuttle has somebody who goes for it, whatever the human does."""
