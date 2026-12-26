@@ -191,6 +191,8 @@ class AIController:
                 return self._goto(pos, self._cover_point(w, brain, pos), dt, slow=False)
         if self.react_timer > 0:
             self.react_timer -= dt
+            if self.in_smash and self.react_timer < 0.6 * self.p["react"] and self._no_time(w) and self._last_ditch(w, pos):
+                return Vec3(0, 0, 0)         # a reflex: the shuttle would be down before he can think
             if self.in_smash and self.in_power >= 0.40:
                 # realistic human freeze / split-step while visually reading heavy smash direction
                 return Vec3(0, 0, 0)
@@ -253,6 +255,12 @@ class AIController:
             w.ai_swing(plan["kind"], me)
         stand = plan["stand"]
         return self._goto(pos, stand, dt, slow=False)
+
+    def _no_time(self, w):
+        """The shuttle lands in the court as soon as he has read it: too late for a stroke."""
+        land = w.predicted_land
+        return (land is not None and bool(w.predict_path) and abs(land.x) < 3.05 and abs(land.y) < 6.7
+                and w.predict_path[-1][0] - w.sim_time - self.react_timer < 0.12)
 
     def _last_ditch(self, w, pos):
         """The partner never just watches a shuttle land: too late for a stroke, he throws himself at it."""

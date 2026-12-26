@@ -541,6 +541,16 @@ class Partner(unittest.TestCase):
         self.assertFalse(self.run_until_played(play), "the partner swung at the human's shuttle")
         self.assertIs(g.last_hitter, g.player)
 
+    def test_partner_throws_himself_at_a_hard_smash(self):
+        """Too fast to be reached with a step: he may lose the point, but never by standing and watching."""
+        from game.sim import physics as PH
+        g = self.g
+        for start, land in (((1.1, 0.4, 2.3), (-2.3, -3.7)), ((1.3, 0.3, 2.3), (-2.4, -3.0)), ((0.5, 1.4, 2.4), (-2.6, -3.9))):
+            with self.subTest(land=land):
+                self.feed((1.4, -3.8), (-0.1, -2.5), land)
+                g.flight.launch(g.ai, "smash", Vec3(*start), PH.solve_shot("smash", start, land, 85.0))
+                self.assertTrue(self.run_until_played())
+
     def test_partner_returns_to_a_sensible_place(self):
         """While we attack, one is at the net and one behind; the partner fills what the human leaves open."""
         g = self.g

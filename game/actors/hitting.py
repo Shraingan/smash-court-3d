@@ -391,7 +391,9 @@ class Hitting:
         c.play(clip)
         a.pending = self._new_swing(kind, clip, charge, [0, 0])
         if kind == "smash":
-            low = 0.35 if g.doubles else 0.1    # two defenders cover the court: it takes harder smashes to score
+            # doubles: two defenders cover the court, it takes harder smashes to score.  Not for the partner: he
+            # would win the points for the human
+            low = 0.35 if g.doubles and a.team == "A" else 0.1
             a.pending["charge"] = min(random.uniform(low, low + 0.25 + g.ctl_of(a).p["smash_p"]),
                                       max(0.0, (a.stamina - C.COST["smash"]) / C.CHARGE_EXTRA))
         return True
