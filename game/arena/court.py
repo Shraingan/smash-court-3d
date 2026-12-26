@@ -1,23 +1,15 @@
-"""Lavender-Purple Grand Tournament Court Mat, Dark Theatre Show-Court Floor, and Championship Net System."""
+"""Violet championship mat, arena carpet, painted event marks and the tournament net."""
 import math
-from panda3d.core import (
-    PNMImage,
-    LColorf,
-    NodePath,
-    Vec3,
-    TextNode,
-    TransparencyAttrib,
-    GeomVertexFormat,
-    GeomVertexData,
-    GeomVertexWriter,
-    Geom,
-    GeomTriangles,
-    GeomNode,
-)
+import random
+
+from panda3d.core import (Geom, GeomNode, GeomTriangles, GeomVertexData, GeomVertexFormat, GeomVertexWriter, LColorf, NodePath,
+                          PNMImage, TextNode, TransparencyAttrib, Vec3)
+
+from .. import boot
 from ..models import primitives as M
+from ..sim.physics import HALF_L, HALF_W, HALF_W_D, NET_H, NET_POST_H, SHORT_LINE
 from ..view import shaders as S
-from ..sim.physics import HALF_L, HALF_W, HALF_W_D, SHORT_LINE, NET_H, NET_POST_H
-from .common import tex_from
+from .common import Batch, tex_from
 
 COURT_MARGIN = 0.95
 MAT_W = HALF_W_D * 2 + COURT_MARGIN * 2
@@ -25,42 +17,16 @@ MAT_L = HALF_L * 2 + COURT_MARGIN * 2
 NET_COLS = 64
 NET_ROWS = 6
 
-
-# ---------------------------------------------------------------- texture helpers
-def _noise_blend_layers(img, layers, half_res=True):
-    """Blend one or more (scale, opacity, seed, tint) Perlin micro-grain passes into img.
-    When half_res is True, noise is generated at min(512, W//2) x min(1024, H//2),
-    combined in C++, and upscaled once via quickFilterFrom before adding to img."""
-    w, h = img.getXSize(), img.getYSize()
-    nw = max(1, min(512, w // 2)) if half_res else w
-    nh = max(1, min(1024, h // 2)) if half_res else h
-    acc = PNMImage(nw, nh, 3)
-    acc.fill(0.0, 0.0, 0.0)
-    keep = 1.0
-    for scale, opacity, seed, tint in layers:
-        n = PNMImage(nw, nh, 3)
-        n.perlinNoiseFill(scale, scale, 256, seed)
-        if tint is not None:
-            n *= LColorf(tint[0] * opacity, tint[1] * opacity, tint[2] * opacity, 1.0)
-        else:
-            n *= opacity
-        acc *= 1.0 - opacity
-        acc += n
-        keep *= 1.0 - opacity
-    if nw != w or nh != h:
-        n_full = PNMImage(w, h, 3)
-        n_full.quickFilterFrom(acc)
-    else:
-        n_full = acc
-    img *= LColorf(keep, keep, keep, 1.0)
-    img += n_full
+# albedos: the hall lights add up to about 1.8 on the floor
+COURT_COL = (0.245, 0.182, 0.400)
+APRON_COL = (0.098, 0.092, 0.232)
+CARPET_COL = (0.047, 0.050, 0.108)
+LINE_COL = (0.70, 0.70, 0.72)
+SEAM_X = 2.0            # the mat is laid in 2 m rolls: joints under the centre line and at x = +-2
+CARPET_W, CARPET_L = 13.5, 19.1
 
 
-def _noise_blend(img, scale, opacity, seed, tint=None):
-    """Blend subtle Perlin micro-grain into img. Optional tint=(r,g,b) scales noise so dark surfaces stay dark."""
-    _noise_blend_layers(img, [(scale, opacity, seed, tint)], half_res=True)
-
-
+# ---------------------------------------------------------------- textures
 def grad_texture(top, bottom, h=256):
     img = PNMImage(4, h, 3)
     for y in range(h):
@@ -71,369 +37,241 @@ def grad_texture(top, bottom, h=256):
     return tex_from(img, "grad")
 
 
-# ---------------------------------------------------------------- court & floor textures
+def _grain(img, layers):
+    """Multiply fine Perlin grain into img: (feature size in px, strength, seed)."""
+    w, h = img.getXSize(), img.getYSize()
+    for size, k, seed in layers:
+        n = PNMImage(512, 512, 3)
+        n.perlinNoiseFill(size / 512, size / 512, 256, seed)
+        n *= k
+        n += LColorf(1.0 - k * 0.5, 1.0 - k * 0.5, 1.0 - k * 0.5, 0)
+        for y in range(0, h, 512):
+            for x in range(0, w, 512):
+                img.multSubImage(n, x, y, 0, 0, 512, 512, 1.0)
+
+
+def _scuff_stamps(rng, count=8, size=72):
+    """Short soft shoe marks at random angles (white; alpha carries the shape)."""
+    out = []
+    for _ in range(count):
+        im = PNMImage(size, size, 4)
+        im.fill(0.62, 0.58, 0.74)
+        im.alphaFill(0)
+        a, bend = rng.uniform(0, math.pi), rng.uniform(-0.25, 0.25)
+        ln, wd = rng.uniform(0.5, 0.9), rng.uniform(0.03, 0.09)
+        for y in range(size):
+            for x in range(size):
+                u, v = x * 2 / size - 1, y * 2 / size - 1
+                s = u * math.cos(a) + v * math.sin(a)
+                t = -u * math.sin(a) + v * math.cos(a) - bend * s * s
+                e = max(0.0, 1 - (s / ln) ** 2) * math.exp(-(t / wd) ** 2)
+                if e > 0.01:
+                    im.setAlpha(x, y, e)
+        out.append(im)
+    return out
+
+
 def court_texture():
-    """1024x2048 Lavender-Purple World Series 1000 / grand championship show court texture."""
+    """One quarter of the mat (x and y >= 0, 256 px/m), mirrored onto the other three by build_floor.
+
+    Lines are drawn with exact sub-pixel coverage, so their edges stay clean and their size is not rounded."""
     W, H = 1024, 2048
+    kx, ky = W / (MAT_W / 2), H / (MAT_L / 2)
     img = PNMImage(W, H, 3)
+    img.fill(*APRON_COL)
 
-    # Outer run-off apron: rich royal plum-lavender
-    img.fill(0.30, 0.21, 0.45)
+    def rect(x0, y0, x1, y1, col, alpha=1.0):
+        """Metres, measured from the court centre; partly covered border pixels are blended."""
+        def spans(a, b, k, n):
+            a, b = max(0.0, a * k), min(float(n), b * k)
+            i0, i1 = math.ceil(a - 1e-6), math.floor(b + 1e-6)
+            if i1 < i0:
+                return [(i1, 1, b - a)]
+            return [s for s in ((i0 - 1, 1, i0 - a), (i0, i1 - i0, 1.0), (i1, 1, b - i1)) if s[1] > 0 and s[2] > 1e-3]
+        for px, sx, cx in spans(x0, x1, kx, W):
+            for py, sy, cy in spans(y0, y1, ky, H):
+                ink = PNMImage(sx, sy, 3)
+                ink.fill(*col)
+                img.blendSubImage(ink, px, py, 0, 0, sx, sy, alpha * cx * cy)
 
-    ppm_x = W / MAT_W
-    ppm_y = H / MAT_L
+    lw = 0.045 / 2
+    rect(0, 0, HALF_W_D + lw, HALF_L + lw, COURT_COL)
+    # painted pinstripe that frames the apron
+    e = 0.10
+    rect(MAT_W / 2 - e - 0.03, 0, MAT_W / 2 - e, MAT_L / 2 - e, (0.30, 0.24, 0.52))
+    rect(0, MAT_L / 2 - e - 0.03, MAT_W / 2 - e, MAT_L / 2 - e, (0.30, 0.24, 0.52))
+    _grain(img, ((3.0, 0.30, 7), (9.0, 0.14, 19)))
 
-    def px(x):
-        return max(0, min(W, int(round((x + MAT_W / 2.0) * ppm_x))))
+    # wear: shoe marks gather around the T and thin out towards the back
+    rng = random.Random(5)
+    stamps = _scuff_stamps(rng)
+    for i in range(150):
+        if i < 95:
+            x, y = abs(rng.gauss(0.35, 0.75)), rng.gauss(SHORT_LINE + 0.35, 0.65)
+        else:
+            x, y = rng.uniform(0, 2.4), rng.uniform(0.8, 6.4)
+        s = rng.choice(stamps)
+        img.blendSubImage(s, int(x * kx) - 36, int(max(0.2, y) * ky) - 36, 0, 0, 72, 72, rng.uniform(0.02, 0.075))
 
-    def py(y):
-        return max(0, min(H, int(round((MAT_L / 2.0 - y) * ppm_y))))
+    # joint between two rolls: hairline shadow with a lit lip
+    rect(SEAM_X - 0.004, 0, SEAM_X + 0.004, MAT_L / 2, (0.02, 0.015, 0.05), 0.42)
+    rect(SEAM_X + 0.004, 0, SEAM_X + 0.010, MAT_L / 2, (0.6, 0.55, 0.8), 0.10)
 
-    def fill_rect(src_img, x0, y0, x1, y1):
-        ax, bx = sorted((px(x0), px(x1)))
-        ay, by = sorted((py(y0), py(y1)))
-        if bx > ax and by > ay:
-            img.copySubImage(src_img, ax, ay, 0, 0, bx - ax, by - ay)
-
-    # Subtle darker lavender framing accent border along the outer edge of the mat
-    border_dark = PNMImage(W, H, 3)
-    border_dark.fill(0.22, 0.145, 0.35)
-    bw = 0.13  # outer framing band width (m)
-    hw, hl = MAT_W / 2.0, MAT_L / 2.0
-    fill_rect(border_dark, -hw, -hl, hw, -hl + bw)
-    fill_rect(border_dark, -hw, hl - bw, hw, hl)
-    fill_rect(border_dark, -hw, -hl, -hw + bw, hl)
-    fill_rect(border_dark, hw - bw, -hl, hw, hl)
-
-    # Fine inset lavender pinstripe separating outer dark-plum trim from apron field
-    pin = PNMImage(W, H, 3)
-    pin.fill(0.40, 0.30, 0.58)
-    pw = 0.022
-    inset = bw + 0.025
-    fill_rect(pin, -hw + inset, -hl + inset, hw - inset, -hl + inset + pw)
-    fill_rect(pin, -hw + inset, hl - inset - pw, hw - inset, hl - inset)
-    fill_rect(pin, -hw + inset, -hl + inset, -hw + inset + pw, hl - inset)
-    fill_rect(pin, hw - inset - pw, -hl + inset, hw - inset, hl - inset)
-
-    # Subtle woven PVC micro-grain across outer apron and framing border
-    _noise_blend_layers(
-        img,
-        [
-            (42.0, 0.055, 3, (0.56, 0.42, 0.80)),
-            (145.0, 0.030, 17, (0.52, 0.38, 0.76)),
-        ],
-    )
-
-    # Inner playing court (HALF_W_D*2 x HALF_L*2): vivid soft lavender-purple with
-    # subtle radial spotlight warmth lift toward center court + fine PVC micro-grain
-    ix0, ix1 = px(-HALF_W_D), px(HALF_W_D)
-    iy0, iy1 = py(HALF_L), py(-HALF_L)
-    iw, ih = max(1, ix1 - ix0), max(1, iy1 - iy0)
-
-    # Build smooth radial spotlight warmth gradient at compact resolution, then bilinearly upscale
-    gw, gh = 64, 128
-    glow = PNMImage(gw, gh, 3)
-    base_r, base_g, base_b = 0.48, 0.37, 0.68
-    for gy in range(gh):
-        ny = (gy + 0.5) / gh * 2.0 - 1.0  # -1..+1 along court length
-        ny2 = ny * ny
-        for gx in range(gw):
-            nx = (gx + 0.5) / gw * 2.0 - 1.0  # -1..+1 across court width
-            nx2 = nx * nx
-            # Soft central spotlight warmth + gentle overhead twin-bank court glow
-            w_center = math.exp(-1.55 * (nx2 * 0.85 + ny2 * 0.70))
-            w_pools = 0.5 * (
-                math.exp(-2.6 * (nx2 + (ny - 0.36) ** 2))
-                + math.exp(-2.6 * (nx2 + (ny + 0.36) ** 2))
-            )
-            lift = 0.65 * w_center + 0.35 * w_pools
-            # Warm lilac lift (+0.055 R, +0.048 G, +0.050 B max at center) keeps crisp white contrast
-            glow.setXel(
-                gx,
-                gy,
-                min(1.0, base_r + 0.058 * lift),
-                min(1.0, base_g + 0.048 * lift),
-                min(1.0, base_b + 0.052 * lift),
-            )
-
-    inner_half = PNMImage(max(1, min(512, iw // 2)), max(1, min(1024, ih // 2)), 3)
-    inner_half.quickFilterFrom(glow)
-    _noise_blend_layers(
-        inner_half,
-        [
-            (34.0, 0.045, 7, (0.94, 0.74, 1.0)),
-            (140.0, 0.028, 31, (0.90, 0.70, 1.0)),
-        ],
-        half_res=False,
-    )
-    inner = PNMImage(iw, ih, 3)
-    inner.quickFilterFrom(inner_half)
-    img.copySubImage(inner, ix0, iy0)
-
-    # Crisp regulation white lines (lw = 0.045 m)
-    white = PNMImage(W, H, 3)
-    white.fill(0.97, 0.97, 0.99)
-    lw = 0.045
-    hlw = lw / 2.0
-
-    # Doubles & singles sidelines
-    for sx in (-1, 1):
-        for xx in (HALF_W_D, HALF_W):
-            fill_rect(white, sx * xx - hlw, -HALF_L - hlw, sx * xx + hlw, HALF_L + hlw)
-
-    # Baselines, doubles long service lines, short service lines, and center service lines
-    for sy in (-1, 1):
-        for yy in (HALF_L, HALF_L - 0.76, SHORT_LINE):
-            fill_rect(white, -HALF_W_D - hlw, sy * yy - hlw, HALF_W_D + hlw, sy * yy + hlw)
-        y0, y1 = sorted((sy * SHORT_LINE, sy * HALF_L))
-        fill_rect(white, -hlw, y0, hlw, y1)
-
-    return tex_from(img, "court", repeat=False, aniso=16)
+    for xx in (0.0, HALF_W, HALF_W_D):
+        rect(max(0.0, xx - lw), SHORT_LINE if xx == 0.0 else 0.0, xx + lw, HALF_L + lw, LINE_COL)
+    for yy in (SHORT_LINE, HALF_L - 0.76, HALF_L):
+        rect(0, yy - lw, HALF_W_D + lw, yy + lw, LINE_COL)
+    return tex_from(img, "court", aniso=16)
 
 
 def floor_texture():
-    """512x512 dark obsidian-charcoal grand championship theatre floor with slate panel seams."""
-    S_TEX = 512
-    img = PNMImage(S_TEX, S_TEX, 3)
-    img.fill(0.055, 0.060, 0.095)
-    # Tinted dark noise preserves deep obsidian-charcoal luminance
-    _noise_blend_layers(
-        img,
-        [
-            (55.0, 0.14, 11, (0.11, 0.12, 0.18)),
-            (140.0, 0.08, 29, (0.09, 0.10, 0.16)),
-        ],
-    )
-
-    # Crisp dark slate panel seams (horizontal every 128 px + staggered cross joints every 256 px)
-    seam_h = PNMImage(S_TEX, 3, 3)
-    seam_h.fill(0.038, 0.042, 0.070)
-    seam_v = PNMImage(3, 128, 3)
-    seam_v.fill(0.038, 0.042, 0.070)
-    for row_idx, y in enumerate(range(0, S_TEX, 128)):
-        img.copySubImage(seam_h, 0, y)
-        offset = 128 if (row_idx % 2 == 1) else 0
-        for x in (offset, (offset + 256) % S_TEX):
-            img.copySubImage(seam_v, x, y)
-
+    """Neutral needle-felt weave with faint tile joints; the vertex colours carry the hue."""
+    img = PNMImage(512, 512, 3)
+    img.fill(0.92, 0.92, 0.92)
+    _grain(img, ((2.2, 0.34, 11), (60.0, 0.14, 29)))
+    joint = PNMImage(512, 2, 3)
+    joint.fill(0.66, 0.66, 0.70)
+    for a in (0, 256):
+        img.blendSubImage(joint, 0, a, 0, 0, 512, 2, 0.6)
+    joint = PNMImage(2, 512, 3)
+    joint.fill(0.66, 0.66, 0.70)
+    for a in (0, 256):
+        img.blendSubImage(joint, a, 0, 0, 0, 2, 512, 0.6)
     return tex_from(img, "floor", repeat=True, aniso=16)
 
 
-# ---------------------------------------------------------------- geometry helpers
-def _beveled_frame(w, l, rim_w, z_top, z_bot, color, name="mat_edge"):
-    """Mitered 4-sided beveled outer edging sloping from z_top at the mat edge down to z_bot."""
-    hx, hy = w / 2.0, l / 2.0
-    ox, oy = hx + rim_w, hy + rim_w
-    inner = [
-        Vec3(-hx, -hy, z_top),
-        Vec3(hx, -hy, z_top),
-        Vec3(hx, hy, z_top),
-        Vec3(-hx, hy, z_top),
-    ]
-    outer = [
-        Vec3(-ox, -oy, z_bot),
-        Vec3(ox, -oy, z_bot),
-        Vec3(ox, oy, z_bot),
-        Vec3(-ox, oy, z_bot),
-    ]
-
-    vdata = GeomVertexData(name, GeomVertexFormat.getV3n3c4t2(), Geom.UHStatic)
-    vdata.setNumRows(16)
-    vw = GeomVertexWriter(vdata, "vertex")
-    nw = GeomVertexWriter(vdata, "normal")
-    cw = GeomVertexWriter(vdata, "color")
-    tw = GeomVertexWriter(vdata, "texcoord")
-    tris = GeomTriangles(Geom.UHStatic)
-    uv = [(0, 0), (1, 0), (1, 1), (0, 1)]
-
-    for i in range(4):
-        i2 = (i + 1) % 4
-        a, b, c, d = inner[i], inner[i2], outer[i2], outer[i]
-        n = (d - a).cross(b - a)
-        if n.lengthSquared() > 1e-12:
-            n.normalize()
-        else:
-            n = Vec3(0, 0, 1)
-        base = i * 4
-        for v, tc in zip((a, d, c, b), uv):
-            vw.addData3(v)
-            nw.addData3(n)
-            cw.addData4(*color)
-            tw.addData2(*tc)
-        tris.addVertices(base, base + 1, base + 2)
-        tris.addVertices(base, base + 2, base + 3)
-
-    geom = Geom(vdata)
-    geom.addPrimitive(tris)
-    node = GeomNode(name)
-    node.addGeom(geom)
-    return NodePath(node)
+# ---------------------------------------------------------------- floor
+def _pool(x, y):
+    """Brightness of the floor: two overlapping pools under the light rows, falling off to the boards."""
+    a = math.exp(-(x / 4.6) ** 2 - ((abs(y) - 3.4) / 4.4) ** 2)
+    return 0.70 + 0.52 * a
 
 
-def _perimeter_strip(parent, w, l, thickness, z, color, name="frame"):
-    """Flat razor-thin rectangular perimeter frame in the XY plane."""
-    grp = parent.attachNewNode(name)
-    # Top and bottom bars span full width; left and right fill between them to prevent corner overlap
-    inner_l = max(0.01, l - 2.0 * thickness)
-    for sy in (-1, 1):
-        bar = M.quad(w, thickness, color, name + "_h")
-        bar.reparentTo(grp)
-        bar.setPos(0, sy * (l / 2.0 - thickness / 2.0), z)
-        S.unlit(bar)
-    for sx in (-1, 1):
-        bar = M.quad(thickness, inner_l, color, name + "_v")
-        bar.reparentTo(grp)
-        bar.setPos(sx * (w / 2.0 - thickness / 2.0), 0, z)
-        S.unlit(bar)
-    return grp
+def _lit_grid(w, l, nx, ny, color, uv):
+    """Flat grid whose vertex colours carry the light pools. color(x, y) and uv(x, y) are per vertex."""
+    b = Batch()
+    xs = [-w / 2 + w * i / nx for i in range(nx + 1)]
+    ys = [-l / 2 + l * j / ny for j in range(ny + 1)]
+    for i in range(nx):
+        for j in range(ny):
+            q = [(xs[i], ys[j]), (xs[i + 1], ys[j]), (xs[i + 1], ys[j + 1]), (xs[i], ys[j + 1])]
+            b.poly([(x, y, 0) for x, y in q], [color(x, y) for x, y in q], [uv(x, y) for x, y in q], (0, 0, 1))
+    return b
 
 
-def _floor_decal(parent, text, pos, heading, max_width, target_scale, color, font=None, name="decal"):
-    """Flush, low-contrast unlit floor typography baked as static geometry on the court apron."""
-    tn = TextNode(name)
+def _floor_text(parent, text, x, y, h, size, max_w, color, font):
+    """Painted wordmark lying on the floor, centred on (x, y); its top points along heading h."""
+    tn = TextNode("floor_mark")
     tn.setText(text)
-    tn.setAlign(TextNode.ACenter)
     tn.setTextColor(*color)
     if font is not None:
         tn.setFont(font)
-    np_ = NodePath(tn.generate())
-    np_.reparentTo(parent)
-    w = max(0.1, tn.getWidth())
-    sc = min(target_scale, max_width / w)
-    np_.setScale(sc)
-    # TextNode draws in XZ facing -Y; P=-90 lays it flat in XY facing +Z with +Z -> +Y.
-    np_.setPos(pos)
-    np_.setHpr(heading, -90, 0)
-    # Center vertically around glyph baseline
-    np_.setPos(np_, 0, 0, -0.32)
-    np_.setTransparency(TransparencyAttrib.MAlpha)
-    np_.setDepthWrite(False)
-    np_.setDepthOffset(1)
-    S.unlit(np_)
-    np_.setShaderOff(1)
-    np_.setLightOff(1)
-    return np_
+    np = parent.attachNewNode(tn.generate())
+    lo, hi = np.getTightBounds()
+    np.setScale(min(size, max_w / max(0.1, hi.x - lo.x)))
+    c = (lo + hi) * 0.5
+    np.setPosHpr(x, y, 0.004, h, -90, 0)
+    np.setPos(np, -c.x, 0, -c.z)
 
 
-# ---------------------------------------------------------------- floor builder
 def build_floor(root, font=None):
-    """Build dark theatre floor, glowing runway pad, lavender-purple court mat, beveled edge, and apron decals."""
-    floor_grp = root.attachNewNode("court_floor_system")
+    """Hall floor, arena carpet, the PVC mat and the painted event marks."""
+    grp = boot.cached("floor", font and font.getName(), lambda: _model_floor(font))
+    grp.reparentTo(root)
+    return grp
 
-    # 1. Wide obsidian-charcoal arena floor (72x72)
-    fl = M.quad(72.0, 72.0, (1, 1, 1, 1), "arena_floor", uv=(16, 16))
-    fl.reparentTo(floor_grp)
-    fl.setZ(-0.012)
-    fl.setTexture(floor_texture())
-    S.glossy(fl, 45.0, 0.22)
 
-    # 2. Show-court surround runway pad (13.2 x 18.8) in deep matte midnight-violet
-    pad_w, pad_l = 13.2, 18.8
-    pad = M.quad(pad_w, pad_l, (0.09, 0.075, 0.145, 1.0), "runway_pad")
-    pad.reparentTo(floor_grp)
-    pad.setZ(-0.006)
-    S.glossy(pad, 16.0, 0.07)
+def _model_floor(font):
+    grp = NodePath("court_floor_system")
+    felt = floor_texture()
 
-    # 3. Lavender-purple championship court mat
-    mat = M.quad(MAT_W, MAT_L, (1, 1, 1, 1), "court_mat")
-    mat.reparentTo(floor_grp)
-    mat.setZ(0.0)
-    mat.setTexture(court_texture())
-    S.glossy(mat, 28.0, 0.10)
+    floor = M.quad(72.0, 72.0, (0.040, 0.043, 0.072, 1), "arena_floor", uv=(24, 24))
+    floor.reparentTo(grp)
+    floor.setZ(-0.016)
+    floor.setTexture(felt)
+    S.glossy(floor, 45.0, 0.10)
 
-    # 4. Flattened floor-trim group: unlit runway perimeter strips + lit beveled mat edge
-    trim_grp = floor_grp.attachNewNode("floor_trim")
-    outer_frame = _perimeter_strip(
-        trim_grp, pad_w, pad_l, 0.065, -0.002, (0.86, 0.72, 0.44, 1.0), "runway_gold_frame"
-    )
-    outer_frame.setDepthOffset(1)
-    inner_frame = _perimeter_strip(
-        trim_grp, pad_w - 0.24, pad_l - 0.24, 0.036, -0.0025, (0.62, 0.46, 0.90, 1.0), "runway_lav_frame"
-    )
-    inner_frame.setDepthOffset(1)
-    edge = _beveled_frame(MAT_W, MAT_L, 0.055, 0.0, -0.006, (0.22, 0.15, 0.34, 1.0), "mat_bevel_edge")
-    edge.reparentTo(trim_grp)
-    S.glossy(edge, 22.0, 0.12)
-    trim_grp.flattenStrong()
+    def carpet_col(x, y):
+        edge = min(CARPET_W / 2 - abs(x), CARPET_L / 2 - abs(y))
+        k = _pool(x, y) * (0.80 + 0.35 * min(1.0, edge / 2.0))
+        return CARPET_COL[0] * k, CARPET_COL[1] * k, CARPET_COL[2] * k
+    carpet = _lit_grid(CARPET_W, CARPET_L, 14, 20, carpet_col, lambda x, y: (x / 2.4, y / 2.4)).node(
+        grp, "runway_pad", felt)
+    carpet.setZ(-0.008)
+    S.glossy(carpet, 18.0, 0.05)
 
-    # 5. Crisp, low-contrast flush floor decals on the outer lavender aprons (no real trademarks)
-    decal_grp = floor_grp.attachNewNode("floor_decals")
-    rules_grp = floor_grp.attachNewNode("apron_rules")
-    decal_col = (0.78, 0.72, 0.92, 0.72)
-    accent_bar_col = (0.78, 0.72, 0.92, 0.42)
-    end_y = HALF_L + 0.48
-    # Use ASCII hyphen/bullet fallback if no custom font is supplied (default Panda3D font is ASCII-safe)
-    end_label = "SMASH OPEN · 1000" if font is not None else "SMASH OPEN - 1000"
+    tex = court_texture()
+
+    def mat_col(x, y):
+        k = _pool(x, y)
+        worn = 0.05 * math.exp(-(x / 1.5) ** 2 - ((abs(y) - SHORT_LINE - 0.3) / 0.9) ** 2)
+        return min(1.0, k * 0.90 + worn), min(1.0, k * 0.90 + worn), min(1.0, k * 0.90)
+    # even counts, so every fold of the mirrored texture falls on a grid line
+    mat = _lit_grid(MAT_W, MAT_L, 20, 36, mat_col,
+                    lambda x, y: (abs(x) / (MAT_W / 2), 1.0 - abs(y) / (MAT_L / 2))).node(grp, "court_mat", tex)
+    S.glossy(mat, 34.0, 0.16)
+    mat.setShaderInput("u_spot0", (0.0, 4.5, 12.0))
+    mat.setShaderInput("u_spot1", (0.0, 13.5, 12.0))
+
+    # bevelled rubber edge of the mat
+    edge = Batch()
+    hx, hy, r = MAT_W / 2, MAT_L / 2, 0.05
+    inner = [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)]
+    for i in range(4):
+        (ax, ay), (bx, by) = inner[i], inner[(i + 1) % 4]
+        out = [(px + math.copysign(r, px), py + math.copysign(r, py), -0.008) for px, py in ((ax, ay), (bx, by))]
+        edge.poly([out[0], out[1], (bx, by, 0), (ax, ay, 0)], (0.10, 0.085, 0.20))
+    S.glossy(edge.node(grp, "mat_bevel_edge"), 22.0, 0.12)
+
+    # painted marks: tonal on the carpet, a little brighter on the mat's end aprons
+    paint = Batch().at(p=-90)
     for sy in (-1, 1):
-        y = sy * end_y
-        _floor_decal(
-            decal_grp,
-            end_label,
-            Vec3(0.0, y, 0.002),
-            0.0,
-            max_width=4.2,
-            target_scale=0.34,
-            color=decal_col,
-            font=font,
-            name="apron_decal_end",
-        )
-        # Subtle flanking hairline rules beside the end-apron wordmark
         for sx in (-1, 1):
-            bar = M.quad(0.65, 0.018, accent_bar_col, "apron_rule")
-            bar.reparentTo(rules_grp)
-            bar.setPos(sx * 2.45, y, 0.002)
-            bar.setTransparency(TransparencyAttrib.MAlpha)
-            bar.setDepthWrite(False)
-            bar.setDepthOffset(1)
-            S.unlit(bar)
-
-    # Subtle side-apron tournament court markers well clear of net post bases
-    side_col = (0.76, 0.70, 0.90, 0.46)
-    side_x = HALF_W_D + 0.49
-    for sx in (-1, 1):
-        for sy in (-1, 1):
-            _floor_decal(
-                decal_grp,
-                "COURT 01",
-                Vec3(sx * side_x, sy * 4.4, 0.002),
-                -90.0 * sx,
-                max_width=2.0,
-                target_scale=0.22,
-                color=side_col,
-                font=font,
-                name="apron_decal_side",
-            )
-
-    decal_grp.flattenStrong()
-    rules_grp.flattenStrong()
-
-    return floor_grp
+            paint.at(sx * 5.55, sy * 5.9, -0.005, h=sx * -90, p=-90)
+            paint.emblem(0, 0, 1.5, (0.40, 0.34, 0.72, 0.20))
+            paint.at(sx * 2.05, sy * (HALF_L + 0.50), 0.003, p=-90)
+            paint.emblem(0, 0, 0.42, (0.86, 0.82, 1.0, 0.62))
+            paint.panel(sx * 0.95, 0, 1.1, 0.014, (0.86, 0.82, 1.0, 0.30))
+    paint = paint.node(grp, "floor_marks")
+    paint.setTransparency(TransparencyAttrib.MAlpha)
+    paint.setDepthWrite(False)
+    paint.setDepthOffset(1)
+    S.unlit(paint)
+    words = grp.attachNewNode("floor_decals")
+    for sy in (-1, 1):
+        _floor_text(words, "FEATHER CUP 2026", 0, sy * (HALF_L + 0.50), 0, 0.40, 3.4, (0.86, 0.82, 1.0, 0.72), font)
+        _floor_text(words, "SMASH OPEN", 0, sy * 8.62, 0, 0.95, 3.6, (0.40, 0.34, 0.72, 0.26), font)
+        for sx in (-1, 1):
+            _floor_text(words, "SMASH OPEN", sx * (HALF_W_D + 0.46), sy * 4.3, -90 * sx, 0.34, 2.4,
+                        (0.86, 0.82, 1.0, 0.40), font)
+    words.flattenStrong()
+    words.setShaderOff(1)
+    words.setLightOff(1)
+    words.setTransparency(TransparencyAttrib.MAlpha)
+    words.setDepthWrite(False)
+    words.setDepthOffset(1)
+    return grp
 
 
 # ---------------------------------------------------------------- net texture & mesh
 def net_texture():
-    """Fine knotted mesh: ~1.9 cm squares, dark cord with subtle silver-lavender knots."""
-    W, H = 512, 128
-    img = PNMImage(W, H, 4)
-    img.fill(0, 0, 0)
+    """Knotted cord, 1.9 cm squares, cord about 1.8 mm. Soft edges average to an even veil in the mip-maps (no moire)."""
+    cell, n = 32, 8
+    size = cell * n
+    img = PNMImage(size, size, 4)
+    img.fill(0.030, 0.028, 0.040)
     img.alphaFill(0)
-    cell = 16
-    line = PNMImage(W, 3, 4)
-    line.fill(0.035, 0.035, 0.048)
-    line.alphaFill(0.95)
-    col = PNMImage(3, H, 4)
-    col.fill(0.035, 0.035, 0.048)
-    col.alphaFill(0.95)
-    knot = PNMImage(5, 5, 4)
-    knot.fill(0.24, 0.23, 0.28)
-    knot.alphaFill(1.0)
-    for y in range(0, H, cell):
-        img.copySubImage(line, 0, y)
-    for x in range(0, W, cell):
-        img.copySubImage(col, x, 0)
-    for y in range(0, H, cell):
-        for x in range(0, W, cell):
-            img.copySubImage(knot, max(0, x - 1), max(0, y - 1))
+    half = 1.55
+    for y in range(size):
+        dy = min(y % cell, cell - y % cell)
+        for x in range(size):
+            dx = min(x % cell, cell - x % cell)
+            a = max(0.0, min(1.0, half + 0.5 - min(dx, dy)))
+            k = max(0.0, min(1.0, 3.6 - math.hypot(dx, dy)))        # knot
+            if a or k:
+                img.setAlpha(x, y, max(a * 0.92, k))
+                if k:
+                    img.setXel(x, y, 0.030 + 0.07 * k, 0.028 + 0.065 * k, 0.040 + 0.08 * k)
     return tex_from(img, "net", repeat=True, aniso=16)
 
 
@@ -456,7 +294,7 @@ def _net_mesh():
             vw.addData3(x, 0, z)
             nw.addData3(0, -1, 0)
             cw.addData4(1, 1, 1, 1)
-            tw.addData2((x + HALF_W_D) / 0.62, (z - top + 0.69) / 0.155)
+            tw.addData2((x + HALF_W_D) / 0.1525, (z - top + 0.69) / 0.1525)
     tris = GeomTriangles(Geom.UHStatic)
     R = NET_ROWS + 1
     for i in range(NET_COLS):
@@ -484,182 +322,106 @@ def _write_net(vdata, disp):
             vw.setData3(x, dy, z)
 
 
-# ---------------------------------------------------------------- championship net posts & system
-def _build_championship_post(parent, sx):
-    """Sleek brushed-titanium/dark-slate tournament post with lavender & gold collars,
-    top pulley, tension ratchet winch, and low-profile obsidian/gold weighted base sled.
-    Strictly placed outside the doubles line (|x| > HALF_W_D)."""
-    px = sx * (HALF_W_D + 0.04)
-    post_grp = parent.attachNewNode("net_post_%s" % ("R" if sx > 0 else "L"))
+# ---------------------------------------------------------------- posts and hardware
+GRAPHITE = (0.085, 0.088, 0.115, 1.0)
+SATIN = (0.30, 0.31, 0.36, 1.0)
+STEEL = (0.52, 0.53, 0.57, 1.0)
+VIOLET = (0.26, 0.15, 0.50, 1.0)
+GOLD = (0.62, 0.48, 0.20, 1.0)
+RUBBER = (0.025, 0.025, 0.030, 1.0)
 
-    # Two clean quantized material presets so flattenStrong() collapses each post into 2 Geoms
-    matte_grp = post_grp.attachNewNode("post_matte_base")
-    S.glossy(matte_grp, 42.0, 0.30)
-    metal_grp = post_grp.attachNewNode("post_metallic")
-    S.glossy(metal_grp, 95.0, 0.78)
 
-    # Palette
-    TITANIUM = (0.24, 0.25, 0.30, 1.0)
-    SLATE_DARK = (0.11, 0.115, 0.15, 1.0)
-    OBSIDIAN = (0.075, 0.078, 0.105, 1.0)
-    LAVENDER = (0.48, 0.36, 0.74, 1.0)
-    GOLD = (0.86, 0.70, 0.34, 1.0)
-    STEEL = (0.76, 0.78, 0.82, 1.0)
-    RUBBER = (0.04, 0.04, 0.05, 1.0)
+def _build_post(parent, sx):
+    """1.55 m post on a wheeled ballast trolley, with cable pulley, worm-gear tensioner and crank. Stays outside the
+    doubles line (|x| > HALF_W_D)."""
+    grp = parent.attachNewNode("net_post_%s" % ("R" if sx > 0 else "L"))
+    matte, metal = grp.attachNewNode("matte"), grp.attachNewNode("metal")
+    S.glossy(matte, 36.0, 0.22)
+    S.glossy(metal, 90.0, 0.62)
+    px = sx * (HALF_W_D + 0.042)
 
-    # Lower socket sleeve (stays outside HALF_W_D: 0.04 - 0.039 = +0.001 m clearance)
-    socket = M.cylinder(0.039, 0.24, 18, SLATE_DARK, "post_socket")
-    socket.reparentTo(metal_grp)
-    socket.setPos(px, 0, 0.0)
+    def put(np, x, y, z, to=metal, p=0.0):
+        np.reparentTo(to)
+        np.setPos(x, y, z)
+        np.setP(p)
 
-    # Main brushed-titanium upright shaft
-    shaft = M.cylinder(0.033, NET_POST_H + 0.02, 18, TITANIUM, "post_shaft")
-    shaft.reparentTo(metal_grp)
-    shaft.setPos(px, 0, 0.0)
+    # upright: satin tube, foot sleeve, violet band, domed cap level with the 1.55 m cable
+    put(M.cylinder(0.030, NET_POST_H + 0.004, 20, SATIN, "shaft"), px, 0, 0)
+    put(M.cylinder(0.039, 0.34, 20, GRAPHITE, "sleeve"), px, 0, 0)
+    put(M.cylinder(0.0405, 0.014, 20, GOLD, "ring"), px, 0, 0.335)
+    put(M.cylinder(0.0312, 0.20, 20, VIOLET, "band"), px, 0, 1.18, matte)
+    put(M.ellipsoid(0.034, 0.034, 0.018, 18, 5, GRAPHITE, "cap", zmin=0.0), px, 0, NET_POST_H + 0.004)
 
-    # Lavender & champagne-gold collar bands (3 tiers along the shaft)
-    for zc in (0.34, 0.82, 1.28):
-        lav_band = M.cylinder(0.0355, 0.095, 18, LAVENDER, "post_lav_collar")
-        lav_band.reparentTo(matte_grp)
-        lav_band.setPos(px, 0, zc)
-        for dz in (-0.011, 0.095):
-            g_ring = M.cylinder(0.0365, 0.011, 18, GOLD, "post_gold_trim")
-            g_ring.reparentTo(metal_grp)
-            g_ring.setPos(px, 0, zc + dz)
+    # cable: over the pulley wheel at the top and down into the tensioner
+    wx = px + sx * 0.050
+    put(M.box(0.062, 0.030, 0.050, GRAPHITE, "pulley_block"), px + sx * 0.030, 0, NET_POST_H - 0.030)
+    put(M.cylinder(0.021, 0.012, 16, STEEL, "pulley"), px + sx * 0.052, 0.006, NET_POST_H - 0.016, p=90)
+    put(M.tube_path([Vec3(px - sx * 0.04, 0, NET_POST_H - 0.004), Vec3(px + sx * 0.05, 0, NET_POST_H + 0.004),
+                     Vec3(px + sx * 0.073, 0, NET_POST_H - 0.025), Vec3(wx + sx * 0.012, 0, 1.03)],
+                    0.0035, 6, STEEL, "cable"), 0, 0, 0)
+    put(M.box(0.060, 0.070, 0.130, GRAPHITE, "tensioner"), wx, 0, 0.98)
+    put(M.cylinder(0.034, 0.016, 20, STEEL, "ratchet"), wx, 0.054, 0.99, p=90)
+    put(M.box(0.016, 0.012, 0.120, STEEL, "crank"), wx, 0.062, 0.945)
+    put(M.cylinder(0.011, 0.055, 12, RUBBER, "crank_grip"), wx, 0.115, 0.892, matte, 90)
 
-    # Top machined crown cap & gold finial ring
-    crown_ring = M.cylinder(0.037, 0.018, 18, GOLD, "post_crown_ring")
-    crown_ring.reparentTo(metal_grp)
-    crown_ring.setPos(px, 0, NET_POST_H + 0.005)
-
-    cap = M.ellipsoid(0.036, 0.036, 0.022, 16, 8, SLATE_DARK, "post_cap", zmin=0.0)
-    cap.reparentTo(metal_grp)
-    cap.setPos(px, 0, NET_POST_H + 0.022)
-
-    # Top pulley assembly (grooved wheel on top of post guiding the net cable)
-    pulley_z = NET_POST_H - 0.015
-    pulley_housing = M.box(0.075, 0.028, 0.044, SLATE_DARK, "pulley_housing")
-    pulley_housing.reparentTo(metal_grp)
-    pulley_housing.setPos(px + sx * 0.012, 0, pulley_z)
-
-    pulley = M.cylinder(0.022, 0.014, 16, STEEL, "pulley_wheel")
-    pulley.reparentTo(metal_grp)
-    pulley.setP(90)
-    pulley.setPos(px + sx * 0.024, 0.007, pulley_z + 0.006)
-
-    # Tension ratchet winch assembly on outer side of post (z ~ 1.05 m)
-    winch_z = 1.05
-    winch_x = px + sx * 0.048
-    winch_box = M.box(0.056, 0.068, 0.095, SLATE_DARK, "winch_body")
-    winch_box.reparentTo(metal_grp)
-    winch_box.setPos(winch_x, 0, winch_z)
-
-    # Brushed-gold ratchet wheel on the side of the winch
-    ratchet = M.cylinder(0.036, 0.016, 18, GOLD, "ratchet_wheel")
-    ratchet.reparentTo(metal_grp)
-    ratchet.setP(90)
-    ratchet.setPos(winch_x + sx * 0.008, 0.048, winch_z + 0.01)
-
-    ratchet_hub = M.cylinder(0.014, 0.024, 12, SLATE_DARK, "ratchet_hub")
-    ratchet_hub.reparentTo(metal_grp)
-    ratchet_hub.setP(90)
-    ratchet_hub.setPos(winch_x + sx * 0.008, 0.054, winch_z + 0.01)
-
-    # Compact folded tension crank handle
-    crank = M.box(0.014, 0.014, 0.085, STEEL, "winch_crank")
-    crank.reparentTo(metal_grp)
-    crank.setPos(winch_x + sx * 0.008, 0.056, winch_z - 0.032)
-
-    knob = M.cylinder(0.009, 0.030, 10, LAVENDER, "winch_knob")
-    knob.reparentTo(matte_grp)
-    knob.setP(90)
-    knob.setPos(winch_x + sx * 0.008, 0.082, winch_z - 0.068)
-
-    # External steel tension cable running from top pulley down into the winch drum
-    ext_cable = M.tube_path(
-        [
-            Vec3(px - sx * 0.02, 0, pulley_z + 0.014),
-            Vec3(px + sx * 0.026, 0, pulley_z + 0.020),
-            Vec3(px + sx * 0.044, 0, pulley_z - 0.025),
-            Vec3(winch_x + sx * 0.005, 0, winch_z + 0.035),
-        ],
-        0.0045,
-        6,
-        STEEL,
-        "post_ext_cable",
-    )
-    ext_cable.reparentTo(metal_grp)
-
-    # Low-profile weighted dark-obsidian & gold tournament base sled (purely outside doubles line)
-    # Inner edge at HALF_W_D + 0.02, outer edge at HALF_W_D + 0.62
-    base_cx = sx * (HALF_W_D + 0.32)
-    sled_main = M.box(0.60, 0.76, 0.050, OBSIDIAN, "post_base_sled")
-    sled_main.reparentTo(matte_grp)
-    sled_main.setPos(base_cx, 0, 0.025)
-
-    # Stepped upper ballast plate
-    sled_top = M.box(0.48, 0.62, 0.032, SLATE_DARK, "post_base_ballast")
-    sled_top.reparentTo(matte_grp)
-    sled_top.setPos(base_cx + sx * 0.02, 0, 0.062)
-
-    # Gold perimeter trim rails & lavender tournament accent stripe on base sled
+    # ballast trolley: rounded steel weight, badge plate, two transport wheels, folded handle
+    cx = px + sx * 0.29
+    secs = [(0.022, 0.27, 0.30), (0.040, 0.285, 0.315), (0.150, 0.285, 0.315), (0.172, 0.272, 0.302), (0.180, 0.25, 0.28)]
+    put(M.loft(secs, 40, GRAPHITE, "ballast", power=7.0), cx, 0, 0, matte)
+    put(M.loft([(0.084, 0.2875, 0.3175), (0.102, 0.2875, 0.3175)], 40, VIOLET, "ballast_band", power=7.0, close=False),
+        cx, 0, 0, matte)
+    put(M.loft([(0.105, 0.2872, 0.3172), (0.110, 0.2872, 0.3172)], 40, GOLD, "ballast_pin", power=7.0, close=False),
+        cx, 0, 0)
     for sy in (-1, 1):
-        rail = M.box(0.58, 0.018, 0.012, GOLD, "base_gold_rail")
-        rail.reparentTo(metal_grp)
-        rail.setPos(base_cx, sy * 0.365, 0.052)
+        y = sy * 0.348
+        put(M.cylinder(0.070, 0.040, 24, RUBBER, "wheel"), cx + sx * 0.17, y + 0.020, 0.070, matte, 90)
+        put(M.cylinder(0.038, 0.046, 18, STEEL, "hub"), cx + sx * 0.17, y + 0.023, 0.070, p=90)
+        put(M.tube_path([Vec3(px, sy * 0.012, 0.42), Vec3(cx + sx * 0.02, sy * 0.13, 0.178)], 0.011, 8, SATIN, "stay"),
+            0, 0, 0)
+    hx = cx + sx * 0.235
+    put(M.tube_path([Vec3(hx, -0.17, 0.17), Vec3(hx, -0.17, 0.235), Vec3(hx, -0.15, 0.25), Vec3(hx, 0.15, 0.25),
+                     Vec3(hx, 0.17, 0.235), Vec3(hx, 0.17, 0.17)], 0.010, 8, STEEL, "handle"), 0, 0, 0)
+    badge = Batch().at(cx + sx * 0.04, 0, 0.1825, h=-90 * sx, p=-90)
+    badge.emblem(0, 0, 0.17, (0.50, 0.44, 0.66)).node(matte, "badge")
+    grp.flattenStrong()
+    return grp
 
-    outer_bar = M.box(0.022, 0.74, 0.014, GOLD, "base_gold_end")
-    outer_bar.reparentTo(metal_grp)
-    outer_bar.setPos(sx * (HALF_W_D + 0.605), 0, 0.052)
 
-    lav_inlay = M.box(0.065, 0.46, 0.008, LAVENDER, "base_lav_inlay")
-    lav_inlay.reparentTo(matte_grp)
-    lav_inlay.setPos(base_cx + sx * 0.05, 0, 0.080)
-
-    # Diagonal structural gusset brace linking post socket outward onto the weighted base sled
-    brace = M.tube_path(
-        [
-            Vec3(px + sx * 0.025, 0, 0.21),
-            Vec3(px + sx * 0.18, 0, 0.072),
-        ],
-        0.016,
-        8,
-        TITANIUM,
-        "post_brace",
-    )
-    brace.reparentTo(metal_grp)
-
-    # Twin tucked matte-rubber transport wheels at the outer rear corners of the base sled
-    for sy in (-1, 1):
-        wheel = M.cylinder(0.032, 0.026, 14, RUBBER, "base_wheel")
-        wheel.reparentTo(matte_grp)
-        wheel.setP(90)
-        wheel.setPos(sx * (HALF_W_D + 0.615), sy * 0.26 + 0.013, 0.034)
-
-    post_grp.flattenStrong()
-    return post_grp
+def _tape_texture():
+    """White 7.5 cm tape folded over the cable: soft shading, two rows of stitching."""
+    img = PNMImage(64, 64, 3)
+    for y in range(64):
+        f = y / 63.0                                   # 0 = fold at the top, 1 = lower hem
+        k = 0.985 - 0.16 * max(0.0, f - 0.12) ** 1.5 - (0.10 if f < 0.05 else 0.0)
+        for x in range(64):
+            s = k
+            if y in (47, 48, 55, 56) and x % 16 < 11:
+                s -= 0.20
+            elif y in (49, 57) and x % 16 < 11:
+                s += 0.02
+            img.setXel(x, y, s * 0.99, s * 0.99, s)
+    return tex_from(img, "tape", repeat=True, aniso=16)
 
 
 def build_net(arena):
-    """Build the championship net mesh, ripple/flash state, top/side tapes, cables, and titanium posts."""
+    """Net mesh with its ripple / flash state, tapes, cables and posts."""
     root = arena.root
-
-    # Dynamic knotted mesh
     net, arena.net_vdata = _net_mesh()
     net.reparentTo(root)
-    net.setTexture(net_texture())
+    tex = boot.cached_texture("net", (), net_texture)
+    net.setTexture(tex)
     net.setTransparency(TransparencyAttrib.MAlpha)
     net.setTwoSided(True)
     net.setDepthWrite(False)
     net.setBin("transparent", 10)
-    S.glossy(net, 8.0, 0.0)
+    S.unlit(net)
     arena.net_np = net
     arena.ripples = []  # [x0, strength, t]
 
-    # Faint dark veil so a shuttle behind/below the net reads as behind the mesh
+    # faint veil so a shuttle behind / below the net reads as behind the mesh
     veil = _net_mesh()[0]
     veil.reparentTo(root)
-    veil.setColor(0.025, 0.022, 0.045, 0.22)
+    veil.setColor(0.025, 0.022, 0.045, 0.15)
     veil.setTransparency(TransparencyAttrib.MAlpha)
     veil.setTwoSided(True)
     veil.setDepthWrite(False)
@@ -668,33 +430,39 @@ def build_net(arena):
     arena.veil = veil
     arena.veil_vdata = veil.node().modifyGeom(0).modifyVertexData()
 
-    # Static net hardware (top/side tapes, cable, bottom cord, side tie straps) flattened together
-    net_static = root.attachNewNode("net_static")
+    # top tape folded over the cable, and the side tapes, in one unlit strip
+    tape = Batch()
+    n = 60
+    fold = ((-0.0065, -0.075, 0.0), (-0.0065, -0.006, 0.94), (0.0, 0.0, 1.0), (0.0065, -0.006, 0.94),
+            (0.0065, -0.075, 0.0))
+    xs = [-HALF_W_D + 2 * HALF_W_D * i / n for i in range(n + 1)]
+    for x0, x1 in zip(xs, xs[1:]):
+        t0, t1 = _net_top(x0), _net_top(x1)
+        for (ya, za, va), (yb, zb, vb) in zip(fold, fold[1:]):
+            tape.poly([(x0, ya, t0 + za), (x1, ya, t1 + za), (x1, yb, t1 + zb), (x0, yb, t0 + zb)], (1, 1, 1),
+                      ((x0 / 0.11, va), (x1 / 0.11, va), (x1 / 0.11, vb), (x0 / 0.11, vb)))
+    for sx in (-1, 1):
+        x, top = sx * (HALF_W_D - 0.02), NET_POST_H - 0.06
+        for f in (-1, 1):
+            tape.poly([(x - f * 0.02, f * 0.005, top - 0.70), (x + -f * 0.02, f * 0.005, top),
+                       (x + f * 0.02, f * 0.005, top), (x + f * 0.02, f * 0.005, top - 0.70)], (0.95, 0.95, 0.96),
+                      ((0, 0.0), (6.4, 0.0), (6.4, 0.94), (0, 0.94)))
+    tape = tape.node(root, "net_tape", boot.cached_texture("tape", (), _tape_texture))
+    tape.setTwoSided(True)
+    S.unlit(tape)
 
-    # Top tape: bright double-folded pure white band (7.5 cm) + internal steel cable
-    pts = []
-    for i in range(61):
-        x = -HALF_W_D + 2.0 * HALF_W_D * i / 60
-        pts.append(Vec3(x, 0, _net_top(x) - 0.035))
-    for dy in (-0.006, 0.006):
-        band = M.tube_path([Vec3(p.x, dy, p.z) for p in pts], 0.038, 10, (0.99, 0.99, 1.0, 1.0), "tape")
-        band.reparentTo(net_static)
-        band.setSy(0.18)
-        S.unlit(band)
+    # hem cord and the ties to the posts
+    hw = root.attachNewNode("net_static")
+    cord = [Vec3(x, 0, _net_top(x) - 0.76) for x in xs[::3]]
+    M.tube_path(cord, 0.0045, 6, (0.10, 0.10, 0.12, 1), "cord").reparentTo(hw)
+    for sx in (-1, 1):
+        for z in (NET_POST_H - 0.10, NET_POST_H - 0.30, NET_POST_H - 0.52, NET_POST_H - 0.745):
+            tie = M.box(0.045, 0.008, 0.012, (0.55, 0.55, 0.60, 1), "net_tie")
+            tie.reparentTo(hw)
+            tie.setPos(sx * (HALF_W_D + 0.012), 0, z)
+    hw.flattenStrong()
 
-    cable = M.tube_path(
-        [Vec3(-(HALF_W_D + 0.035), 0, NET_POST_H - 0.005)]
-        + [Vec3(p.x, 0, p.z + 0.03) for p in pts]
-        + [Vec3(HALF_W_D + 0.035, 0, NET_POST_H - 0.005)],
-        0.0055,
-        6,
-        (0.76, 0.78, 0.82, 1.0),
-        "cable",
-    )
-    cable.reparentTo(net_static)
-    S.glossy(cable, 90.0, 0.7)
-
-    # Glow strip used for "over the net" / "net hit" flashes
+    # glow strip used for "over the net" / "net hit" flashes
     arena.flash = M.tube_path(
         [Vec3(-0.7 + 1.4 * i / 10, 0, 0) for i in range(11)], 0.05, 8, (1, 1, 1, 1), "flash"
     )
@@ -708,38 +476,8 @@ def build_net(arena):
     arena.flash_x = 0.0
     arena.flash_col = (1, 1, 1, 1)
 
-    # Bottom tension cord
-    bottom = M.tube_path([Vec3(p.x, 0, p.z - 0.73) for p in pts], 0.0075, 6, (0.84, 0.84, 0.88, 1.0), "cord")
-    bottom.reparentTo(net_static)
-
-    # Crisp white side tapes + subtle net-to-post tension tie straps
     for sx in (-1, 1):
-        x = sx * (HALF_W_D - 0.02)
-        st = M.box(0.04, 0.012, 0.76, (0.99, 0.99, 1.0, 1.0), "sidetape")
-        st.reparentTo(net_static)
-        st.setPos(x, 0, _net_top(x) - 0.38)
-        S.unlit(st)
-        # Tie straps attaching side tape to post shaft
-        for z_tie in (NET_POST_H - 0.09, NET_POST_H - 0.42, NET_POST_H - 0.73):
-            tie = M.box(0.05, 0.010, 0.014, (0.16, 0.16, 0.20, 1.0), "net_tie")
-            tie.reparentTo(net_static)
-            tie.setPos(sx * (HALF_W_D + 0.01), 0, z_tie)
-
-    net_static.flattenStrong()
-
-    # Championship brushed-titanium net posts & low-profile weighted sled bases
-    for sx in (-1, 1):
-        _build_championship_post(root, sx)
-
-    # Subtle floor line directly beneath the net (helps judge court halves)
-    nl = M.quad(HALF_W_D * 2.0, 0.028, (0.96, 0.94, 1.0, 0.30), "netline")
-    nl.reparentTo(root)
-    nl.setZ(0.003)
-    nl.setTransparency(TransparencyAttrib.MAlpha)
-    nl.setDepthWrite(False)
-    nl.setDepthOffset(1)
-    S.unlit(nl)
-
+        _build_post(root, sx)
     return net
 
 
@@ -776,22 +514,3 @@ def update_net(arena, dt):
         arena.flash.setColorScale(r, g, b, f)
         if arena.flash_t <= 0:
             arena.flash.hide()
-
-
-__all__ = [
-    "COURT_MARGIN",
-    "MAT_W",
-    "MAT_L",
-    "NET_COLS",
-    "NET_ROWS",
-    "tex_from",
-    "grad_texture",
-    "court_texture",
-    "floor_texture",
-    "build_floor",
-    "net_texture",
-    "_net_top",
-    "_net_mesh",
-    "build_net",
-    "update_net",
-]

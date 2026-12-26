@@ -1,6 +1,6 @@
 """Visual effects: ribbons (shuttle / racket trails), hit bursts, floor markers, popups."""
 import math
-from panda3d.core import (GeomVertexFormat, GeomVertexData, GeomVertexWriter, Geom, GeomTristrips, GeomNode,
+from panda3d.core import (GeomVertexFormat, GeomVertexData, GeomVertexWriter, Geom, GeomTriangles, GeomNode,
                           NodePath, Vec3, TransparencyAttrib, ColorBlendAttrib, PNMImage, Texture, SamplerState)
 from ..models import primitives as M
 from . import shaders as S
@@ -34,11 +34,13 @@ class Ribbon:
         self.pts = []
         fmt = GeomVertexFormat.getV3n3c4t2()
         self.vdata = GeomVertexData("ribbon", fmt, Geom.UHDynamic)
-        self.vdata.setNumRows(n * 2)
-        strip = GeomTristrips(Geom.UHStatic)
-        strip.addConsecutiveVertices(0, n * 2)
-        strip.closePrimitive()
-        g = Geom(self.vdata); g.addPrimitive(strip)
+        self.vdata.setNumRows(n * 3)             # edge, middle, edge: the light fades out sideways
+        tris = GeomTriangles(Geom.UHStatic)
+        for i in range(n - 1):
+            for k in (3 * i, 3 * i + 1):
+                tris.addVertices(k, k + 1, k + 4)
+                tris.addVertices(k, k + 4, k + 3)
+        g = Geom(self.vdata); g.addPrimitive(tris)
         node = GeomNode("ribbon"); node.addGeom(g)
         self.np = parent.attachNewNode(node)
         self.np.setTransparency(TransparencyAttrib.MAlpha)
@@ -69,7 +71,8 @@ class Ribbon:
         for i in range(self.n):
             if m < 2:
                 p = Vec3(0, 0, -50)
-                vw.setData3(p); vw.setData3(p); cw.setData4(0, 0, 0, 0); cw.setData4(0, 0, 0, 0)
+                for _ in range(3):
+                    vw.setData3(p); cw.setData4(0, 0, 0, 0)
                 continue
             k = min(m - 1, max(0, i - (self.n - m)))
             p = pts[k]
@@ -82,8 +85,8 @@ class Ribbon:
             f = k / max(1, m - 1)
             w = self.width * f
             al = a * f * f * intensity
-            vw.setData3(p + side * w); vw.setData3(p - side * w)
-            cw.setData4(r, g, b, al); cw.setData4(r, g, b, al)
+            vw.setData3(p + side * w); vw.setData3(p); vw.setData3(p - side * w)
+            cw.setData4(r, g, b, 0); cw.setData4(r, g, b, al); cw.setData4(r, g, b, 0)
 
 
 class Effects:
@@ -164,7 +167,6 @@ class Effects:
         return r
 
     def _arc(self, frac, r0=0.62, r1=0.74, segs=48):
-        from panda3d.core import GeomTriangles
         n = max(2, int(segs * frac) + 1)
         vdata = GeomVertexData("arc", GeomVertexFormat.getV3n3c4t2(), Geom.UHStatic)
         vw = GeomVertexWriter(vdata, "vertex"); cw = GeomVertexWriter(vdata, "color")

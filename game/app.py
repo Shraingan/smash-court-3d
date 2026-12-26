@@ -20,6 +20,7 @@ from direct.showbase.ShowBase import ShowBase
 from panda3d.core import (AntialiasAttrib, ClockObject, ColorBlendAttrib, DirectionalLight, OrthographicLens,
                           Point2, Point3, TransparencyAttrib, Vec3, WindowProperties)
 
+from . import boot
 from . import config as C
 from .actors import anticipation
 from .actors.athlete import Athlete, Shuttle, new_stats
@@ -43,20 +44,25 @@ RED, BLUE = (0.84, 0.13, 0.18, 1), (0.12, 0.36, 0.85, 1)
 WHITE, GOLD = (0.98, 0.98, 0.98, 1), (1.0, 0.82, 0.15, 1)
 # key: side, team, name, shirt, accent, look, foot ring, racket swoosh
 CAST = {
-    "P": (-1, "P", "player", RED, WHITE, dict(number="1", headband=WHITE),
+    "P": (-1, "P", "player", RED, WHITE, dict(number="1", headband=WHITE,
+                                              hair=(0.11, 0.13, 0.22, 1), skin=(0.91, 0.81, 0.78, 1)),
           (1.0, 0.78, 0.15, 0.70), (1.0, 0.9, 0.7, 0.5)),
-    "T": (-1, "P", "mate", RED, WHITE, dict(number="2", hair=(0.10, 0.07, 0.05, 1), skin=(0.90, 0.72, 0.58, 1)),
+    "T": (-1, "P", "mate", RED, WHITE, dict(number="2", racket_variant="jade",
+                                            hair=(0.52, 0.20, 0.10, 1), skin=(0.91, 0.86, 0.84, 1)),
           (1.0, 0.55, 0.55, 0.40), (1.0, 0.9, 0.7, 0.4)),
-    "A": (1, "A", "cpu", BLUE, GOLD, dict(number="8", hair=(0.22, 0.14, 0.08, 1), skin=(0.86, 0.68, 0.52, 1)),
+    "A": (1, "A", "cpu", BLUE, GOLD, dict(number="8", racket_variant="crimson",
+                                          hair=(0.90, 0.66, 0.26, 1), skin=(0.79, 0.68, 0.60, 1)),
           (0.3, 0.6, 1.0, 0.45), (0.7, 0.85, 1.0, 0.5)),
-    "B": (1, "A", "cpu2", BLUE, GOLD, dict(number="5", hair=(0.05, 0.04, 0.04, 1), skin=(0.95, 0.80, 0.68, 1)),
+    "B": (1, "A", "cpu2", BLUE, GOLD, dict(number="5", racket_variant="ice",
+                                           hair=(0.58, 0.56, 0.76, 1), skin=(0.92, 0.89, 0.91, 1)),
           (0.45, 0.7, 1.0, 0.40), (0.7, 0.85, 1.0, 0.4)),
 }
 PLAYING = ("serve", "rally", "point")
 
 
 class Game(ShowBase):
-    def __init__(self):
+    def __init__(self, splash=False):
+        """splash: opening animation and mesh cache (the real program); tests and tools build everything at once."""
         ShowBase.__init__(self)
         self.disableMouse()
         self.setBackgroundColor(0.02, 0.025, 0.04, 1)
@@ -65,6 +71,14 @@ class Game(ShowBase):
 
         from .ui import UI, load_font
         self.font = load_font(self.loader)
+        self.ready = False               # True once the menu is up
+        self.splash = None
+        if splash:
+            from .ui.splash import Splash
+            boot.set_cache_dir(os.path.join(self.data_dir, "meshes"))
+            self.splash = Splash(self, self.font)
+            boot.set_heartbeat(self.splash.pump)
+        self._progress(0.06, "正在准备音效")
         try:
             from .audio.sound import Sound
             self.sound = Sound(self.loader, os.path.join(self.data_dir, "sounds"))
@@ -95,6 +109,7 @@ class Game(ShowBase):
         self.shake = self.fov_kick = self.hitstop = self.excite = 0.0
 
         # ---- world
+        self._progress(0.14, "正在搭建球场")
         self._setup_lights()
         self.arena = Arena(self.render, self.font)
         self.fx = Effects(self.render, self.camera)
@@ -102,7 +117,11 @@ class Game(ShowBase):
         self.shuttle.glow = self._shuttle_glow()
         self.trail = Ribbon(self.render, 16, 0.045, (1, 1, 1, 0.55))
         self.swoosh = {}
-        cast = {key: self._make_athlete(key, *spec) for key, spec in CAST.items()}
+        cast = {}
+        for i, (key, spec) in enumerate(CAST.items()):
+            self._progress(0.50 + 0.11 * i, "球员入场")
+            cast[key] = self._make_athlete(key, *spec)
+        self._progress(0.94, "正在检录")
         self.player, self.mate, self.ai, self.ai2 = (cast[k] for k in "PTAB")
         self.doubles = False
         self.athletes = [self.player, self.ai]
@@ -119,11 +138,23 @@ class Game(ShowBase):
         self.tp_cam = ThirdPersonCamera(self)
         self.fp_cam = FirstPersonCamera(self)
         self.hud = HudFeed(self)
-        self.controls = Controls(self)
         self._set_roster(False)
+        boot.set_heartbeat(None)
+        if self.splash:
+            self.splash.finish(self._open)
+        else:
+            self._open()
 
+    def _progress(self, value, text):
+        if self.splash:
+            self.splash.progress(value, text)
+
+    def _open(self):
+        """Everything is built (and the splash starts to slide away): the menu comes in."""
+        self.controls = Controls(self)
         self.taskMgr.add(self._loop, "loop")
         self._enter_menu()
+        self.ready = True
 
     # ------------------------------------------------------------------ construction
     @staticmethod
@@ -162,7 +193,7 @@ class Game(ShowBase):
         return glow
 
     def _make_athlete(self, key, side, team, name, shirt, accent, look, ring, swoosh):
-        c = Character(self.render, name, shirt, accent, racket_variant="navy", **look)
+        c = Character(self.render, name, shirt, accent, **look)
         S.glossy(c.root, 20.0, 0.14)
         S.glossy(c.racket, 95.0, 0.72)
         num = c.root.find("**/num")
@@ -235,18 +266,20 @@ class Game(ShowBase):
             return
         a = self.player
         if self.state == "serve":
-            if self.server_ath is a:
+            if self.server_ath is a and self.hitting.pending_serve is None:
                 self.hitting.serve(a, "high" if kind in ("clear", "smash") else "short")
+            else:
+                self.hitting.press(kind)
         elif self.state == "rally":
             self.hitting.press(kind)
 
     def on_jump(self):
-        if not self.paused and self.state == "rally":
-            self.movement.start_jump(self.player)
+        if not self.paused and self.state in ("serve", "rally"):
+            self.hitting.act("jump")
 
     def on_dive(self):
-        if not self.paused and self.state == "rally":
-            self.diving.start(self.player)
+        if not self.paused and self.state in ("serve", "rally"):
+            self.hitting.act("dive")
 
     def toggle_view(self):
         if self.paused:
@@ -363,7 +396,7 @@ class Game(ShowBase):
         self.brains = {}
         if doubles:
             self.ctls["B"] = AIController(diff, self.ai2)
-            self.ctls["T"] = AIController("普通" if diff == "自适应" else diff, self.mate)
+            self.ctls["T"] = AIController("队友", self.mate)
             self.brains = {"P": TeamBrain(self, "P"), "A": TeamBrain(self, "A")}
             self.ui.set_team_names("你 / 队友", "P1·P2", "电脑队", "CPU", "男子双打")
         else:
@@ -376,7 +409,7 @@ class Game(ShowBase):
         self.ui.show_hud()
         self._update_score_ui()
         self._setup_serve()
-        self.sfx("whistle", 0.7)
+        self.sfx("applause", 0.7)
 
     def on_escape(self):
         if self.state in PLAYING:
@@ -470,8 +503,10 @@ class Game(ShowBase):
             if a.dive is None and a.jump is None:
                 a.char.play("cheer" if a.team == winner else "sad")
         self.excite = 1.0 if won else 0.5
-        self.sfx("point" if won else "lose", 0.7)
-        self.sfx("cheer" if (won or self.rally > 8) else "groan", 0.8 if won else 0.5)
+        if won:
+            self.sfx("cheer", 0.8)
+        else:                                    # a long rally is applauded whoever wins it
+            self.sfx("applause" if self.rally > 8 else "groan", 0.6)
         for k in ("A", "B"):
             if k in self.ctls:
                 self.ctls[k].on_point(self.match.score["A"], self.match.score["P"], not won)
@@ -489,7 +524,7 @@ class Game(ShowBase):
             m.next_game()
             for a in self.athletes:
                 a.stamina = C.MAX_STAMINA
-            self.sfx("whistle", 0.7)
+            self.sfx("applause", 0.8)
         self._update_score_ui()
         self._setup_serve()
 
@@ -514,8 +549,8 @@ class Game(ShowBase):
         if ctl.difficulty == "自适应":
             stats["AI 最终水平"] = "%d%%" % int(30 + ctl.skill * 70)
         self.ui.show_end(w == "P", stats, self.start_match, self._enter_menu)
-        self.sfx("whistle", 0.8)
         self.sfx("cheer", 1.0)
+        self.sfx("applause", 0.9)
 
     def _update_score_ui(self):
         m = self.match
@@ -538,7 +573,7 @@ class Game(ShowBase):
             self._step_athletes(dt)
             if self.state == "serve":
                 self.hitting.step_serve()
-            self.hitting.step_queue(dt)
+            self.hitting.step_input(dt, rdt)
             for a in self.athletes:
                 self.hitting.step(a, dt, rdt)
             self.flight.step(dt)
@@ -584,6 +619,8 @@ class Game(ShowBase):
             c.root.setH(a.heading)
             c.look_target = look
             c.update(dt, a.vel)
+            for key, speed in c.feet.landed:         # footfalls; the far side of the court is quieter
+                self.sfx("step", (0.34 if key == "J" else 0.07 + 0.030 * min(6.0, speed)) * (1.0 if a.side < 0 else 0.6))
 
     def _apply_view(self):
         """Switch cameras when the view setting or the game state calls for it."""

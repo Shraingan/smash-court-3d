@@ -14,6 +14,7 @@ EMOTES = ("cheer", "sad")
 class Movement:
     def __init__(self, game):
         self.g = game
+        self.squeak_at = 0.0         # no shoe squeaks before this time
         self.spot = None             # best contact for the human right now (see best_contact)
 
     # ------------------------------------------------------------------ input
@@ -35,7 +36,10 @@ class Movement:
         if g.state == "serve" and g.match.server == "P":
             vmax *= 0.5
         a.sprinting = sprint
-        self.accel(a, self._assist(a, want, vmax), dt, C.ACCEL)
+        if want.lengthSquared() > 0:
+            g.hitting.run_off(a)
+        v = self._assist(a, want, vmax)
+        self.accel(a, v, dt, C.HUMAN_BRAKE if (v - a.vel).dot(a.vel) < 0.0 else C.HUMAN_ACCEL)
         if sprint:
             a.stamina = max(0.0, a.stamina - C.SPRINT_DRAIN * dt)
 
@@ -44,7 +48,9 @@ class Movement:
         if a.stamina < 20:
             f *= 0.84
         clip = a.char.clip
-        if clip is not None and clip.name not in EMOTES:
+        if a is self.g.player:
+            f *= self.g.hitting.run_factor(a)
+        elif clip is not None and clip.name not in EMOTES:
             f *= 0.58
         if a.land_lag > 0.0:
             f *= 0.45
@@ -90,7 +96,7 @@ class Movement:
         v = (want * (1.0 - w) + dn * w)
         v.normalize()
         # ease into the spot instead of overrunning it
-        return v * min(vmax, max(1.2, dist * 7.5) if dist < 0.7 else vmax)
+        return v * min(vmax, max(1.6, dist * 13.0) if dist < 0.42 else vmax)
 
     # ------------------------------------------------------------------ integration
     def accel(self, a, target_v, dt, acc):
@@ -104,8 +110,10 @@ class Movement:
         old = Vec3(a.vel)
         a.vel += dv
         snd = self.g.sound
-        if snd and old.length() > 3.5 and a.vel.dot(old) < 0.2 * old.lengthSquared() and random.random() < 0.08:
-            snd.play("squeak", 0.35, random.uniform(0.9, 1.15))
+        if snd and old.length() > 2.6 and target_v.dot(old) < 0.0 and self.g.real_time > self.squeak_at:
+            self.squeak_at = self.g.real_time + random.uniform(0.35, 1.1)       # a hard turn: not every one squeaks
+            if random.random() < 0.6:
+                snd.play("squeak", random.uniform(0.10, 0.22) * (1.0 if a.side < 0 else 0.6))
         a.pos += a.vel * dt
 
     # ------------------------------------------------------------------ jump
@@ -139,7 +147,7 @@ class Movement:
                 a.z = 0.0
                 a.char.set_crouch(0.0)
                 self.g.fx.floor_ring(a.pos, (0.9, 0.95, 1.0, 0.45), 0.9, 0.35)
-                self.g.sfx("squeak", 0.35, 1.15)
+                self.g.sfx("step", 0.30, 1.1)
             return
         a.vz -= C.JUMP_G * dt
         a.z += a.vz * dt

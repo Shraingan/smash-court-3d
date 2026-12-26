@@ -9,6 +9,7 @@ class HudFeed:
     def __init__(self, game):
         self.g = game
         self.hint_timer = 0.0
+        self.shown = None
 
     def update(self, rdt):
         g = self.g
@@ -17,15 +18,19 @@ class HudFeed:
         a = g.player
         g.ui.set_stamina(a.stamina, g.ai.stamina, C.COST["smash"], C.JUMP_COST + C.COST["jump_smash"], C.MAX_STAMINA)
         aim = None
-        pend = a.pending
-        if pend is not None and g.state == "rally":
-            aim = shots.aim_point(g.hitting.preview(a), pend["aim"])
+        pend = a.pending or a.intent
+        shot = None
+        if pend is not None and g.state == "rally" and g.hitting.incoming(a):
+            shot = g.hitting.preview(a)
+            aim = shots.aim_point(shot, pend["aim"])
             g.fx.set_aim(g.vec(*aim, 0), (0.4, 0.9, 1.0, 1))
         self.hint_timer -= rdt
-        if self.hint_timer <= 0:
-            self.hint_timer = 0.12
-            if pend is not None:
-                g.ui.set_shot_hint(shots.aim_text(pend["aim"]) + "  (挥拍时点按 A/D/W/S 改落点)")
+        shown = (shot, tuple(pend["aim"])) if shot is not None else None
+        if self.hint_timer <= 0 or shown != self.shown:         # a key press shows in the same frame
+            self.hint_timer, self.shown = 0.12, shown
+            if shot is not None:
+                g.ui.set_shot_hint(C.SHOT_NAMES[shot].rstrip("！") + " · " + shots.aim_text(pend["aim"])
+                                   + ("  (可换键 · A/D/W/S 改落点)" if pend is a.intent else "  (A/D/W/S 改落点)"))
             else:
                 g.ui.set_shot_hint(self._hint())
         self._guides(aim)

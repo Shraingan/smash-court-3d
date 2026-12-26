@@ -1,11 +1,12 @@
 """Drawing primitives (9-slice, polygons, cards) plus buttons, layers and tweens."""
-from panda3d.core import TextNode, TransparencyAttrib, GeomVertexFormat, GeomVertexData, GeomVertexWriter, Geom, GeomTriangles, GeomNode
+from panda3d.core import (
+    Geom, GeomNode, GeomTriangles, GeomVertexData, GeomVertexFormat, GeomVertexWriter, TextNode, TransparencyAttrib)
 from direct.gui.DirectGui import DirectButton, DGG
 from direct.gui.OnscreenText import OnscreenText
 from .textures import FS, SOFT_F, _textures
 from .theme import (
-    INK, INK2, INK3, LIGHT, LIGHT2, LINE, PAPER, RED, RED_D, SK, VC, WHITE, _ANCHORS, _alpha,
-    _approach, _bright, _clamp, _lerp, _lerpc, ease_in_out, ease_out_cubic)
+    GOLD, INK, INK2, INK3, LIGHT, LIGHT2, LINE, MIST, NAVY, NAVY_L, PAPER, RED, RED_D, SK, VC, WHITE,
+    _ANCHORS, _alpha, _approach, _bright, _clamp, _lerp, _lerpc, ease_in_out, ease_out_cubic)
 
 
 # --------------------------------------------------------------------------------------------
@@ -104,40 +105,17 @@ class Poly:
             cw.setData4(*c)
 
 
-class TexQuad:
-    """Quad whose UVs follow its world coordinates (for tiling textures such as stripes)."""
+class Box(Poly):
+    """Flat axis-aligned rectangle, one colour or a (top_left, top_right, bottom_left, bottom_right) gradient."""
 
-    def __init__(self, parent, tex, period=0.04, name='tq'):
-        fmt = GeomVertexFormat.getV3c4t2()
-        vd = GeomVertexData(name, fmt, Geom.UHDynamic)
-        vd.setNumRows(4)
-        prim = GeomTriangles(Geom.UHStatic)
-        prim.addVertices(0, 1, 2)
-        prim.addVertices(0, 2, 3)
-        g = Geom(vd)
-        g.addPrimitive(prim)
-        gn = GeomNode(name)
-        gn.addGeom(g)
-        self.np = parent.attachNewNode(gn)
-        self.np.setTexture(tex)
-        self.np.setTransparency(TransparencyAttrib.MAlpha)
-        self.period = period
-        self._key = None
+    def __init__(self, parent, x0, y0, x1, y1, col, name='box'):
+        super().__init__(parent, 4, name)
+        self.rect(x0, y0, x1, y1, col)
 
-    def set(self, x0, y0, x1, y1, col):
-        key = (x0, y0, x1, y1, col)
-        if key == self._key:
-            return
-        self._key = key
-        p = self.period
-        vd = self.np.node().modifyGeom(0).modifyVertexData()
-        vw = GeomVertexWriter(vd, 'vertex')
-        cw = GeomVertexWriter(vd, 'color')
-        tw = GeomVertexWriter(vd, 'texcoord')
-        for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
-            vw.setData3(x, 0, y)
-            cw.setData4(*col)
-            tw.setData2(x / p, y / p)
+    def rect(self, x0, y0, x1, y1, col=None):
+        col = self.col = self.col if col is None else col
+        tl, tr, bl, br = (col,) * 4 if isinstance(col[0], (int, float)) else col
+        self.set([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], [bl, br, tr, tl])
 
 
 def _vgrad(top, bot):
@@ -206,11 +184,13 @@ class _Button:
     """Slanted poster button. (x, y) = left edge / vertical centre in parent space.
 
     style: 'primary' (solid red, shine sweep, play arrow), 'normal' (white card, red accent bar on
-    hover), 'danger' (white card, ink accent, red label on hover)."""
+    hover), 'danger' (white card, ink accent, red label on hover).  flat=True draws the in-match
+    broadcast version instead: straight edges, white (primary) or navy, gold edge on hover."""
 
     def __init__(self, ui, parent, x, y, w, h, text, command, style='normal', value=None,
-                 toggle=None, text_scale=None, align='left', sub=None, arrow=None):
+                 toggle=None, text_scale=None, align='left', sub=None, arrow=None, flat=False):
         self.ui = ui
+        self.flat = flat
         self.w, self.h = w, h
         self.command = command
         self.style = style
@@ -235,13 +215,13 @@ class _Button:
         inner = self.vis.attachNewNode('inner')
         inner.setPos(-w * 0.5, 0, 0)
         self.inner = inner
-        sk = _skew(inner, SK)
+        sk = _skew(inner, 0.0 if flat else SK)
         self.sk = sk
         self.shadow = Slice9(sk, T['soft'], SOFT_F)
         self.border = Slice9(sk, T['sharp'], FS)
         self.body = Slice9(sk, T['sharp'], FS)
         self.acc = Slice9(sk, T['sharp'], FS)
-        self.shine = Slice9(sk, T['sharp'], FS) if primary else None
+        self.shine = Slice9(sk, T['sharp'], FS) if primary and not flat else None
         ts = text_scale or (0.054 if primary else 0.040)
         self.ts = ts
         tx = {'left': 0.055, 'center': w * 0.5, 'right': w - 0.05}[align]
@@ -392,7 +372,16 @@ class _Button:
         h, p = self.hov, self.prs
         w, hh = self.w, self.h * 0.5
         c = 0.008
-        if self.style == 'primary':
+        if self.flat:
+            lit = self.style == 'primary'
+            body = _lerpc(WHITE, LIGHT, h) if lit else _lerpc(NAVY, NAVY_L, h)
+            self.body.set(0, -hh, w, hh, 0.0, body)
+            b = 0.0036
+            self.border.set(-b, -hh - b, w + b, hh + b, 0.0, _lerpc(_alpha(MIST, 0.0 if lit else 0.55), GOLD, h))
+            self.acc.set(0, -hh, 0.010 if lit else 0.010 * h, hh, 0.0, GOLD)
+            sa = 0.0
+            fg = NAVY if lit else WHITE
+        elif self.style == 'primary':
             body = _lerpc(RED, (0.97, 0.16, 0.22, 1), h)
             self.body.set(0, -hh, w, hh, c, _vgrad(_bright(body, 1.06), _lerpc(body, RED_D, 0.30)))
             self.border.np.hide()
@@ -433,9 +422,9 @@ class _Button:
         if self.play is not None:
             ax = self.play_x + 0.010 * h
             s = 0.021
-            col = WHITE if self.style == 'primary' else _lerpc(INK, RED, h)
+            col = NAVY if self.flat else WHITE if self.style == 'primary' else _lerpc(INK, RED, h)
             self.play.set([(ax - s * 0.75, -s), (ax + s, 0), (ax - s * 0.75, s)], col)
-        self.inner.setX(-w * 0.5 + 0.012 * h)
+        self.inner.setX(-w * 0.5 + (0.0 if self.flat else 0.012 * h))
         s = 1.0 - 0.03 * p
         self.vis.setScale(s)
         if self.sw is not None:
@@ -469,18 +458,21 @@ class _Layer:
         self.speed = 6.0
         self.buttons = []
         self.on_hidden = None
+        self.fit = 0.0          # shrink the anchors' content on windows narrower than this aspect ratio
         self.np.stash()
         self.np.setAlphaScale(0)
 
     def place(self, L, R, T, B):
         xs = {'l': L, 'c': 0.0, 'r': R}
         ys = {'t': T, 'c': 0.0, 'b': B}
+        fit = min(1.0, (R - L) / (2.0 * self.fit)) if self.fit else 1.0
         for k, n in self.a.items():
             if len(k) == 2:
                 y, x = ys[k[0]], xs[k[1]]
             else:
                 y, x = 0.0, xs[k]
             n.setPos(x, 0, y)
+            n.setScale(fit)
 
     def show(self, speed=6.0):
         self.np.unstash()

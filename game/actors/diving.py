@@ -1,5 +1,4 @@
 """Diving save (鱼跃救球): lunge, slide, scoop the shuttle back, get up."""
-import math
 import random
 
 from panda3d.core import Vec3
@@ -44,6 +43,36 @@ class Diving:
                 return key
         return to_sh if has_sh else Vec3(0, -a.side, 0)
 
+    @staticmethod
+    def _slide(t):
+        """How far the body has come t seconds into a dive at full power."""
+        t1 = min(t, 0.28)
+        s = t1 - 0.36 * t1 * t1 / 0.56
+        if t > 0.28:
+            s += 0.64 * 0.24 / 2.5 * (1.0 - max(0.0, 1.0 - (t - 0.28) / 0.24) ** 2.5)
+        return C.DIVE_BURST * s
+
+    def _power(self, a, d, clip):
+        """Strength of the push-off, so that the outstretched racket and not the body arrives at the shuttle."""
+        g = self.g
+        if not g.hitting.incoming(a):
+            return 1.0
+        best, least = 1.0, 2.5
+        for (t, p, v) in g.predict_path:
+            dt = t - g.sim_time
+            if dt < C.DIVE_MIN:
+                continue
+            if dt > C.DIVE_ACTIVE:
+                break
+            if p.y * a.side > 0.05 and 0.05 <= p.z <= 1.30:
+                rel = p - g.hitting.contact_point(a, clip)
+                s = self._slide(dt)
+                f = max(C.DIVE_SOFT, min(1.0, rel.dot(d) / s))
+                m = (rel - d * (f * s)).length() + 0.4 * dt
+                if m < least:
+                    best, least = f, m
+        return best
+
     def start(self, a, direction=None):
         g = self.g
         if a.dive is not None or a.dive_cd > 0 or a.jump is not None:
@@ -67,11 +96,12 @@ class Diving:
         a.stamina = max(0.0, a.stamina - C.COST["dive"])
         a.stats["dives"] += 1
         a.char.play(clip)
-        a.dive = dict(dir=d, t=0.0, clip=clip, saved=False, slid=False, d_prev=None,
+        a.dive = dict(dir=d, t=0.0, clip=clip, saved=False, slid=False, meet=None, due=False,
                       aim=g.controls.initial_aim() if a is g.player else [0, 0])
-        a.vel = d * C.DIVE_BURST
+        a.dive["push"] = self._power(a, d, clip) * C.DIVE_BURST
+        a.vel = d * a.dive["push"]
         g.fx.floor_ring(a.pos, (0.35, 0.92, 0.85, 0.65), 1.1, 0.45)
-        g.sfx("squeak", 0.55, 0.88)
+        g.sfx("squeak", 0.35)
 
     def step(self, a, dt):
         g = self.g
@@ -80,45 +110,63 @@ class Diving:
         t = d["t"]
         # explosive airborne lunge -> sliding brake -> push-up recovery
         if t < 0.28:
-            a.vel = d["dir"] * (C.DIVE_BURST * (1.0 - 0.36 * t / 0.28))
+            a.vel = d["dir"] * (d["push"] * (1.0 - 0.36 * t / 0.28))
         elif t < 0.52:
             if not d["slid"]:
                 d["slid"] = True
+                g.sfx("slide", 0.5)
                 g.fx.floor_ring(a.pos, (0.85, 0.90, 0.95, 0.45), 0.95, 0.45)
-            a.vel = d["dir"] * (C.DIVE_BURST * 0.64 * max(0.0, 1.0 - (t - 0.28) / 0.24) ** 1.5)
+            a.vel = d["dir"] * (d["push"] * 0.64 * max(0.0, 1.0 - (t - 0.28) / 0.24) ** 1.5)
         else:
             a.vel *= max(0.0, 1.0 - dt * 14.0)
         a.pos += a.vel * dt
-        if not d["saved"] and 0.04 <= t <= C.DIVE_ACTIVE and g.hitting.incoming(a):
-            self._scoop(a, d, t)
+        if not d["saved"] and g.hitting.incoming(a):
+            self._scoop(a, d, t, dt)
         if t >= C.DIVE_DUR:
             a.dive = None
             a.dive_cd = 0.32
 
-    def _scoop(self, a, d, t):
+    def _scoop(self, a, d, t, dt):
+        """Lead the racket to the shuttle; it is saved when the last frame showed the two together."""
         g = self.g
-        p = g.shuttle.pos
-        if not (p.y * a.side > 0.02 and 0.03 <= p.z <= 1.30):
+        hit = g.hitting
+        if d["due"]:
+            d["due"] = False
+            p = g.shuttle.pos + g.shuttle.vel * g.shuttle.acc
+            if p.y * a.side > 0.02 and (p - a.char.sweet.getPos(g.render)).length() <= C.DIVE_GAP:
+                self._save(a, d, p)
+                return
+        if d["meet"] is None or d["meet"] - g.sim_time > C.WHIP_TIME:
+            d["meet"] = self._meeting(a, d["clip"], max(0.0, C.DIVE_MIN - t), C.DIVE_ACTIVE - t)
+        if d["meet"] is None:
             return
-        near = min((p - a.char.sweet.getPos(g.render)).length(),
-                   (p - g.hitting.contact_point(a, d["clip"])).length())
-        hd = math.hypot(p.x - a.pos.x, p.y - a.pos.y)
-        if (near <= 0.62 and hd <= 1.62) or (hd <= 0.90 and p.z <= 1.15):
-            prev, d["d_prev"] = d["d_prev"], near
-            if (prev is not None and near > prev + 0.002) or near < 0.36 or p.z < 0.40 or t >= C.DIVE_ACTIVE - 0.05:
-                self._save(a, d)
-        else:
-            d["d_prev"] = None
+        eta = d["meet"] - g.sim_time
+        if eta < 0.5 * dt:
+            d["due"], d["meet"], eta = True, None, 0.0      # the next frame looks for another moment if this one fails
+        q = hit.shuttle_at(g.sim_time + eta)
+        a.char.reach_for(q - hit.contact_point(a, d["clip"], eta), eta)
 
-    def _save(self, a, d):
+    def _meeting(self, a, clip, t0, t1):
+        """Time at which the diving racket best meets the shuttle, None = not within reach."""
+        g = self.g
+        best, least = None, C.DIVE_REACH
+        for (t, p, v) in g.predict_path:
+            dt = t - g.sim_time
+            if dt < t0 - 1e-6:
+                continue
+            if dt > t1:
+                break
+            if p.y * a.side > 0.05 and 0.05 <= p.z <= 1.30:
+                m = (p - g.hitting.contact_point(a, clip, dt)).length()
+                if m < least:
+                    best, least = t, m
+        return best
+
+    def _save(self, a, d, p):
         g = self.g
         sh = g.shuttle
         human = a is g.player
         in_shot, in_speed = g.last_shot, sh.vel.length()
-        p = Vec3(sh.pos)
-        sw = a.char.sweet.getPos(g.render)
-        if (sw - p).length() < 1.35:
-            p += (sw - p) * 0.45
         p.z = max(0.14, p.z)
         if p.y * a.side <= 0.05:
             p.y = a.side * 0.06
@@ -150,7 +198,7 @@ class Diving:
         g.fx.burst(p, (1, 1, 1, 0.9), 0.75, 0.22, ring=False)
         g.shake = 0.22 if human else 0.12
         g.excite = max(g.excite, 0.65)
-        g.sfx("hit", 0.95, 1.12)
-        g.sfx("cheer", 0.45)
+        g.sfx("hit", 0.75, 1.06)
+        g.sfx("ooh", 0.5)
         g.tag(a, {"P": "鱼跃救球！", "T": "队友鱼跃救球！"}.get(a.key, "电脑鱼跃救球！"),
               C.SHOT_COLORS["dive_lift"] if a.team == "P" else (0.48, 0.82, 1.0, 1), heavy=True, duration=1.0)

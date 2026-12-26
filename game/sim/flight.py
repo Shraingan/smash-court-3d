@@ -10,6 +10,7 @@ from . import physics as PH
 class Flight:
     def __init__(self, game):
         self.g = game
+        self.fresh = False           # launched in this frame, not moved yet
 
     def launch(self, a, shot, p, v, serve=False):
         """Athlete a has just played `shot`: everything that changes when the shuttle turns round."""
@@ -17,6 +18,7 @@ class Flight:
         sh = g.shuttle
         sh.set(p, Vec3(*v))
         sh.state = "flight"
+        sh.acc = 0.0
         sh.last = a.team
         sh.net_touch = False
         g.last_hitter = a
@@ -26,13 +28,16 @@ class Flight:
         g.longest = max(g.longest, g.rally)
         g.ui.set_rally(g.rally)
         self.predict()
+        self.fresh = True
 
     def predict(self):
+        """Path of the shuttle from here on, on the clock of g.sim_time."""
         g = self.g
         sh = g.shuttle
         g.shot_id += 1
         path, _ = PH.simulate(tuple(sh.pos), tuple(sh.vel), PHYS_DT, 6.0)
-        g.predict_path = [(g.sim_time + t, Vec3(*p), Vec3(*v)) for (t, p, v) in path]
+        now = g.sim_time - sh.acc            # the shuttle moves in fixed steps and may lag behind the frame a little
+        g.predict_path = [(now + t, Vec3(*p), Vec3(*v)) for (t, p, v) in path]
         g.predicted_land = land = Vec3(*path[-1][1])
         if g.serve_flag:
             g.serve_in_box_pred = g.match.serve_in(land.x, land.y, -1 if sh.last == "A" else 1)
@@ -43,6 +48,11 @@ class Flight:
         sh = g.shuttle
         if sh.state != "flight":
             return
+        if self.fresh:                       # it left at the beginning of this frame: set the clock of the prediction
+            self.fresh = False
+            late = g.predict_path[0][0] - (g.sim_time - dt)
+            if abs(late) > 1e-9:
+                g.predict_path = [(t - late, p, v) for t, p, v in g.predict_path]
         sh.acc += dt
         while sh.acc >= PHYS_DT and sh.state == "flight":
             sh.acc -= PHYS_DT

@@ -103,17 +103,6 @@ def _textures():
             soft.setAlpha(x, y, s * s)
     _TEX['soft'] = _to_tex(soft, 'ui_soft')
 
-    # 45deg stripes (tileable), white on transparent
-    P = 32
-    st = PNMImage(P, P, 4)
-    st.fill(1, 1, 1)
-    for y in range(P):
-        for x in range(P):
-            u = ((x + y) % P) / float(P)          # 0..1 along the diagonal period
-            d = abs(u - 0.5) * P - P * 0.22       # stripe half-width ~22% of period
-            st.setAlpha(x, y, _clamp(0.5 - d))
-    _TEX['stripe'] = _to_tex(st, 'ui_stripe', repeat=True)
-
     # shuttlecock icon (white, tinted at use)
     N = 64
     sh = PNMImage(N, N, 4)

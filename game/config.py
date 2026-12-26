@@ -36,29 +36,57 @@ CHARGE_EXTRA = 6.0           # extra stamina at full charge
 # ---------------------------------------------------------------- hitting
 REACH = 1.30                 # body-zone radius
 CONTACT_R = 0.95             # radius around the clip's real contact point
-SWING_WAIT = 0.8             # a swing with no shuttle on its way expires after this long
-INPUT_BUFFER = 0.40          # a shot key pressed during the previous follow-through is kept this long
-SWING_LOOKAHEAD = 1.35       # pressed early: the racket waits if the shuttle arrives within this time
+FULL_STRETCH = 0.35          # m: a stretched stroke reaches this far beyond the body zone
+STRETCH = 0.10               # m: a shuttle this far out of reach (see REACH_BALL in hitting.py) is still worth trying
+HIT_GAP = 0.30               # m: the shuttle is hit when racket head and shuttle really are this close
+MIN_SWING = 0.085            # s: even the shortest reflex swing takes this long
+SWING_RATE = 1.35            # fastest playing speed of a swing; what is left is cut from the backswing
+LATE_FRAMES = 3              # racket and shuttle may still find each other this many frames after the ideal moment
+SWING_WAIT = 0.8             # computer: a swing with no shuttle on its way expires after this long
+SWING_LOOKAHEAD = 1.35       # how far ahead the meeting point of racket and shuttle is searched
+
+# ---- the human's keys (simulated seconds)
+SWING_PACE = 0.95            # the swing starts so late that it is played at this speed (1 = as animated): the racket
+                             # goes up at once, the stroke itself never drags.  Pressed earlier it waits as an intent
+SWING_BACK = 0.45            # K let go with more time than this left: back to an intent, run on
+CHARGE_WINDOW = 0.75         # ... with K held down: time to load and charge a smash
+CHARGE_PRESS = 0.10          # K held longer than this (real time) is a charge, shorter is a tap
+WHIP_TIME = 0.06             # last part of the swing: always at full speed, no longer changeable
+LATE_CONTACT = 0.10          # the shuttle can still be hit this long after the ideal contact moment
+FOLLOW_CANCEL = 0.08         # after contact: from now on a new shot may start ...
+RUN_CANCEL = 0.11            # ... and running breaks off the follow-through
+AIR_SWING_SPEED = 1.2
+INPUT_BUFFER = 0.40          # a key pressed a little too early is kept this long
+SERVE_BUFFER = 0.80          # ... and during the own serve
+AIR_BUFFER = 0.25            # jump / dive pressed this long before landing
+SWING_RUN, CHARGE_RUN = 0.92, 0.72      # running speed during the backswing / while charging
 
 # ---------------------------------------------------------------- movement
 RUN_SPEED = 5.4
 SPRINT = 1.28
-ACCEL = 30.0
+ACCEL = 30.0                 # computer players
+HUMAN_ACCEL = 58.0           # the human: legs answer the keys at once ...
+HUMAN_BRAKE = 85.0           # ... and stop or turn round even faster
 AIR_ACCEL = 5.0              # little steering while airborne
 JUMP_H = 0.55                # apex height (m)
-JUMP_CROUCH = 0.075          # loading time before take-off
+JUMP_CROUCH = 0.055          # loading time before take-off
 JUMP_G = 9.81
 LAND_LAG = 0.14              # seconds of reduced speed after landing
 
 # position assist: small automatic adjusting steps toward the hitting spot (never against the keys)
-ASSIST = {"第三人称": dict(range=0.75, speed=1.7, blend=0.18, reach=0.0, lunge=2.6),
+ASSIST = {"第三人称": dict(range=0.75, speed=1.7, blend=0.18, reach=0.0, lunge=2.9),
           "第一人称": dict(range=1.55, speed=3.0, blend=0.42, reach=0.22, lunge=3.6)}
-AI_LUNGE = 2.2               # same final adjusting step for the computer players
+AI_LUNGE = 2.7               # same final adjusting step for the computer players
+DOUBLES_ERRORS = 0.50        # doubles: share of their singles errors the opponents make (sets the balance)
 
 # ---------------------------------------------------------------- dive
 DIVE_BURST = 7.4             # initial horizontal lunge speed (m/s)
+DIVE_SOFT = 0.25             # share of it that is left when the shuttle is almost within reach
 DIVE_DUR = 0.94
 DIVE_ACTIVE = 0.42
+DIVE_MIN = 0.10              # s: the racket needs this long to get from the stance to the shuttle
+DIVE_REACH = 0.95            # m: the racket can be led this far from the stretched dive pose
+DIVE_GAP = 0.30              # m: the shuttle is saved when racket head and shuttle really are this close
 
 # ---------------------------------------------------------------- match formats: points, games to win
 FORMATS = {"11分 · 一局": (11, 1), "21分 · 一局": (21, 1), "21分 · 三局两胜": (21, 2)}

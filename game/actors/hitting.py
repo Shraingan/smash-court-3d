@@ -3,11 +3,16 @@
 A swing is a dict on athlete.pending:
     kind      shot key (clear / drive / drop / smash), see sim/shots.py
     clip      animation being played
-    timer     how long the swing may still wait for a shuttle
-    held      how long it has been waiting loaded
     charge    0..1 smash charge, charging = key still held, t_charge = time spent charging
     aim       [left/right, short/deep] tapped by the player
-    eta       seconds until the shuttle is closest to the racket (None = not coming)
+    t         time (g.sim_time) at which racket and shuttle meet, see _meeting()
+    eta       seconds until then (None = the shuttle is not coming)
+    fixed     the whip has begun: clip and meeting time stay as they are
+    tries     frames in which the racket did not get to the shuttle; missed = it never will
+    due       this is the frame of contact: the shuttle is drawn on the strings, the next step() plays it
+    air       practice swing: there was no shuttle to hit
+
+Before that a key of the human waits as athlete.intent, see press().
 """
 import math
 import random
@@ -22,7 +27,18 @@ from ..sim import physics as PH
 from ..sim import shots
 
 EMOTES = ("cheer", "sad")
+SERVES = ("serve_high", "serve_short")
 LOW_CLIPS = ("lift", "net", "bh_lift", "drive", "bh_drive")
+# (contact height, side) that leads to each clip: other keys switch within the same zone
+CLIP_ZONE = {"clear": (2.5, 0.3), "smash": (2.5, 0.3), "jump_smash": (2.5, 0.3), "drop": (2.5, 0.3), "bh_high": (2.5, -0.5),
+             "drive": (1.3, 0.3), "bh_drive": (1.3, -0.5), "lift": (0.5, 0.3), "net": (0.5, 0.3), "bh_lift": (0.5, -0.5)}
+# where the racket head can be led for each stroke (Character.reach_for): a ball in body space, x y z radius and
+# flattening of the height.  Fitted to the arm, hips and lean of the figure; standing still, without a step
+REACH_BALL = {"clear": (0.12, 0.03, 0.00, 2.25, 0.78), "smash": (0.12, 0.17, 1.45, 1.79, 1.29),
+              "jump_smash": (0.11, 0.20, 0.62, 2.03, 0.92), "drop": (0.11, 0.05, 1.18, 1.92, 1.11),
+              "bh_high": (-0.25, -0.03, 0.82, 2.03, 1.02), "drive": (0.32, 0.42, 1.20, 1.57, 0.40),
+              "bh_drive": (-0.12, 0.45, 1.51, 1.64, 0.92), "lift": (0.40, 0.77, 0.87, 1.64, 0.58),
+              "net": (0.40, 0.84, 1.45, 1.75, 0.78), "bh_lift": (-0.35, 0.99, 0.67, 1.68, 1.25)}
 
 
 class Hitting:
@@ -30,19 +46,84 @@ class Hitting:
         self.g = game
         self.contact_off = measure_contact_offsets()
         self.pending_serve = None
-        self.queued = None           # (shot key, seconds left): pressed during the previous follow-through
+        self.last_kind = None        # key of the human's last stroke, until its follow-through is over
+        self.action = None           # [jump / dive, seconds left]: pressed a little too early
 
     # ------------------------------------------------------------------ geometry
+    def _body_at(self, a, ahead):
+        """(x, y, height of the feet) of the athlete `ahead` seconds from now."""
+        run = min(ahead, 0.35)
+        z = a.z
+        if a.jump is not None and ahead > 0.0:
+            t, vz = (ahead, a.vz) if a.jump == "air" else (max(0.0, ahead - C.JUMP_CROUCH + a.jump_t),
+                                                           math.sqrt(2.0 * C.JUMP_G * C.JUMP_H))
+            z = max(0.0, a.z + vz * t - 0.5 * C.JUMP_G * t * t)
+        return a.pos.x + a.vel.x * run, a.pos.y + a.vel.y * run, z
+
     def contact_point(self, a, clip, ahead=0.0):
         """Where the racket meets the shuttle for this clip, `ahead` seconds from now."""
         off = self.contact_off.get(clip)
-        x, y, z = a.pos.x + a.vel.x * ahead, a.pos.y + a.vel.y * ahead, a.z
-        if a.jump == "air" and ahead > 0.0:
-            z = max(0.0, a.z + a.vz * ahead - 0.5 * C.JUMP_G * ahead * ahead)
+        x, y, z = self._body_at(a, ahead)
         if off is None:
             return Vec3(x, y, 1.5 + z)
         s = 1 if a.side < 0 else -1
         return Vec3(x + off.x * s, y + off.y * s, off.z + z)
+
+    def lunge(self, a):
+        """Speed of the last adjusting step toward the shuttle."""
+        if a.jump is not None:
+            return 0.0
+        return C.ASSIST[self.g.view_name]["lunge"] if a is self.g.player else C.AI_LUNGE
+
+    def _meeting(self, a, kind, cur=None, tmin=0.0, only=None):
+        """Best way to play the incoming shuttle with key `kind`: (seconds from now, clip, metres out of reach) or None.
+
+        Every moment from tmin on is judged with the stroke that fits height and side there: is it within reach,
+        how far is it from the stroke's natural contact point, how long does it take, and can the swing under way
+        (cur) go on.  only = consider nothing but this clip."""
+        g = self.g
+        path = g.predict_path
+        if not path:
+            return None
+        s = 1 if a.side < 0 else -1
+        air = a.jump is not None
+        lunge = self.lunge(a)
+        best, least = None, 9.0
+        i = max(0, int((g.sim_time + tmin - path[0][0]) / C.PHYS_DT))
+        while i < len(path):
+            t, p, _ = path[i]
+            dt = t - g.sim_time
+            i += 1 if dt < 0.3 else 2
+            if dt < tmin:
+                continue
+            if dt > C.SWING_LOOKAHEAD or 0.6 * dt >= least:
+                break
+            if p.y * a.side <= 0.08 or p.z < 0.08:
+                continue
+            x, y, z = self._body_at(a, dt)
+            lx, ly = (p.x - x) * s, (p.y - y) * s
+            fit = only or shots.clip_for(kind, 2.2 if air else p.z, lx, air)
+            step = lunge * min(dt, 0.4)
+            away = math.hypot(lx, ly) - step
+            for clip in (fit,) if cur is None or cur == fit or only else (fit, cur):
+                off = self.contact_off[clip]
+                bx, by, bz, r, flat = REACH_BALL[clip]
+                far = max(0.0, math.hypot(math.hypot(lx - bx, ly - by) - step, (p.z - z - bz) * flat) - r,
+                          away - self.reach(a, clip) - C.FULL_STRETCH)
+                cost = (2.0 * far + 0.3 * max(0.0, math.hypot(lx - off.x, ly - off.y) - step) + 0.4 * abs(p.z - z - off.z)
+                        + 0.6 * dt + (0.2 if cur is not None and clip != cur else 0.0))
+                if cost < least:
+                    best, least = (dt, clip, far), cost
+        return best
+
+    def shuttle_at(self, t):
+        """Predicted position of the shuttle at time t."""
+        path = self.g.predict_path
+        f = max(0.0, (t - path[0][0]) / C.PHYS_DT)
+        i = int(f)
+        if i >= len(path) - 1:
+            return Vec3(path[-1][1])
+        return path[i][1] + (path[i + 1][1] - path[i][1]) * (f - i)
 
     def clip_for(self, a, kind, p):
         return shots.clip_for(kind, p.z, a.local_x(p), a.airborne)
@@ -83,63 +164,267 @@ class Hitting:
         z = a.z
         return (math.hypot(p.x - a.pos.x, p.y - a.pos.y) <= self.reach(a, clip) and 0.06 <= p.z <= 3.12 + z)
 
-    # ------------------------------------------------------------------ swings
+    # ------------------------------------------------------------------ the human's keys
+    #
+    # A shot key becomes athlete.intent.  The swing starts from it so that it flows without a pause into
+    # the contact: at once if the shuttle is close, otherwise as soon as it is.  Until the racket whips
+    # forward the latest key replaces the earlier one.
     def press(self, kind):
-        """The human pressed a shot key.  If the last stroke is still finishing, remember it briefly."""
-        a = self.g.player
-        self.queued = None
-        if not self.swing(a, kind, charge=kind == "smash") and a.pending is None and a.dive is None \
-                and (kind != "smash" or a.stamina >= C.COST["smash"]):
-            self.queued = [kind, C.INPUT_BUFFER]
-
-    def step_queue(self, dt):
-        if self.queued is None:
+        g = self.g
+        a = g.player
+        pend = a.pending
+        if kind == "smash" and a.stamina < C.COST["smash"]:
+            self._too_tired()
             return
-        self.queued[1] -= dt
-        a = self.g.player
-        if self.queued[1] <= 0.0 or a.pending is not None or a.dive is not None or self.g.state != "rally":
-            self.queued = None
-        elif self.swing(a, self.queued[0], charge=self.queued[0] == "smash"):
-            self.queued = None
+        if self.action is not None and self.action[0] == "dive":
+            self.action = None
+        if pend is not None:
+            if not self.whipping(a):
+                self._switch(a, kind)
+                return
+            if not pend["air"]:
+                return                          # contact is a few hundredths away
+        c = a.char
+        serving = g.state == "serve" or (c.clip is not None and c.clip.name in SERVES
+                                         and c.clip_t < c.clip.contact + C.FOLLOW_CANCEL)
+        if kind == self.last_kind and a.dive is None and c.clip is not None and c.clip_t < c.clip.contact + C.FOLLOW_CANCEL:
+            return                              # the same key again at the moment of contact: that shot is played
+        old = a.intent
+        a.intent = dict(kind=kind, aim=old["aim"] if old else g.controls.initial_aim(), t=0.0, held=0.0,
+                        charge=old["charge"] if old and old["kind"] == kind else 0.0,
+                        air=not serving, left=C.SERVE_BUFFER if serving else C.INPUT_BUFFER)
+        self._try_intent(a)
 
+    def act(self, name):
+        """Jump or dive key: now, or as soon as the body is free again."""
+        a = self.g.player
+        self.action = None
+        if self.g.state == "rally" and not self._blocked(a, name):
+            self._do(a, name)
+        else:
+            self.action = [name, C.AIR_BUFFER if a.jump is not None else C.INPUT_BUFFER]
+
+    def _do(self, a, name):
+        if name == "jump":
+            self.g.movement.start_jump(a)
+        else:
+            self.g.diving.start(a)
+
+    def _blocked(self, a, name):
+        if a.dive is not None or a.jump is not None:
+            return True
+        if a.pending is not None and not a.pending["air"] and self.whipping(a):
+            return True
+        if name == "dive":
+            return a.dive_cd > 0.0
+        return a.land_lag > 0.05 or (a.pending is not None and a.pending["clip"] in LOW_CLIPS
+                                     and not a.pending["air"] and not self._high_soon(a))
+
+    def step_input(self, dt, rdt):
+        """Everything pressed earlier that is still waiting for its moment."""
+        g = self.g
+        a = g.player
+        if g.state not in ("serve", "rally"):
+            self.action = a.intent = None
+            return
+        if self.action is not None:
+            self.action[1] -= dt
+            if g.state == "rally" and not self._blocked(a, self.action[0]):
+                name, self.action = self.action[0], None
+                self._do(a, name)
+            elif self.action[1] <= 0.0:
+                self.action = None
+        it = a.intent
+        if it is None:
+            return
+        it["t"] += dt
+        if it["kind"] == "smash" and g.controls.down(K.asciiKey("k")):
+            it["held"] += rdt
+        else:
+            it["held"] = 0.0
+        if self.incoming(a):
+            it["air"] = False                   # meant for this shuttle: no practice swing if someone else plays it
+        else:
+            it["left"] -= dt
+            if it["left"] <= 0.0:
+                a.intent = None
+                return
+        self._try_intent(a)
+
+    def _try_intent(self, a):
+        """Start the waiting shot if its moment has come."""
+        g = self.g
+        it = a.intent
+        c = a.char
+        if g.state != "rally" or a.dive is not None or a.pending is not None:
+            return
+        if c.clip is not None and c.clip.name not in EMOTES and c.clip_t < c.clip.contact + C.FOLLOW_CANCEL:
+            return
+        if self.incoming(a):
+            clip, eta = self._plan(a, it["kind"])
+            if eta is None or eta > (C.CHARGE_WINDOW if it["held"] >= C.CHARGE_PRESS else self._window(a, clip)):
+                return
+        elif not it["air"] or self._opponent_strikes(a) < 0.8 * C.INPUT_BUFFER:
+            return
+        else:                                   # nothing to hit: a quick practice swing
+            clip = shots.clip_for(it["kind"], 1.3 if it["kind"] == "drive" else 2.5, 0.3, a.jump is not None)
+        self._begin(a, it["kind"], clip, it["aim"], it["charge"], not self.incoming(a))
+
+    def _window(self, a, clip):
+        """Seconds before contact at which a swing has to start to be played at its natural speed."""
+        return max(C.MIN_SWING, (CLIPS[clip].contact - a.char.prepared(clip)) / C.SWING_PACE)
+
+    def _begin(self, a, kind, clip, aim, charge=0.0, air=False):
+        if kind == "smash" and a.stamina < C.COST["smash"]:
+            self._too_tired()
+            kind = "clear"
+            clip = "clear" if clip in ("smash", "jump_smash") else clip
+        a.intent = self.last_kind = None
+        a.pending = self._new_swing(kind, clip, kind == "smash" and not air, aim, air)
+        a.pending["charge"] = charge if kind == "smash" else 0.0
+        ready = 0.0 if air else a.char.prepared(clip)
+        a.char.play(clip, C.AIR_SWING_SPEED if air else 1.0)
+        a.char.clip_t = ready                   # the racket is up already: go on from there
+        if air:
+            self.g.sfx("swing", 0.5)
+
+    @staticmethod
+    def _new_swing(kind, clip, charging, aim, air=False):
+        return dict(kind=kind, clip=clip, charging=charging, charge=0.0, t_charge=0.0, late=False, t=0.0, eta=None,
+                    fixed=False, shot=None, due=False, tries=0, missed=False, aim=aim, total=0.0, air=air)
+
+    def _too_tired(self):
+        self.g.ui.flash_stamina()
+        self.g.sfx("error", 0.7)
+
+    def whipping(self, a):
+        """The racket is already on its way forward: the stroke can no longer be changed."""
+        c = a.char
+        return a.pending is not None and (c.clip is None or c.clip_t >= c.clip.contact - C.WHIP_TIME)
+
+    def _switch(self, a, kind):
+        """Another shot key during the backswing."""
+        pend = a.pending
+        if kind != pend["kind"]:
+            pend["kind"] = kind
+            pend["charge"] = pend["t_charge"] = 0.0
+            self.g.fx.set_charge(a.key, None)
+        pend["charging"] = kind == "smash" and not pend["air"]
+        z, lx = CLIP_ZONE[pend["clip"]]
+        self._retarget(a, shots.clip_for(kind, z, lx, a.jump is not None))
+
+    def _retarget(self, a, clip):
+        """Go on with another clip from the same phase of the backswing."""
+        pend, c = a.pending, a.char
+        if clip == pend["clip"]:
+            return
+        old, t = pend["clip"], c.clip_t
+        pend["clip"] = clip
+        c.play(clip, c.clip_speed)
+        c.clip_t = t * CLIPS[clip].contact / CLIPS[old].contact
+
+    def _plan(self, a, kind):
+        """(clip, seconds until contact) for playing `kind` on the incoming shuttle; None = can't be met."""
+        g = self.g
+        air = a.jump is not None
+        sp = g.movement.spot
+        best = None
+        if sp is not None:                      # the best place to meet it, if that is within arm's reach
+            best = shots.clip_for(kind, 2.2 if air else sp["point"].z, 0.3 if sp["side"] == "fh" else -0.5, air)
+            m = self._meeting(a, kind, only=best)
+            if m is not None and m[2] <= C.STRETCH:
+                return best, m[0]
+        m = self._meeting(a, kind)
+        if m is not None and m[2] <= C.STRETCH:
+            return m[1], m[0]
+        # still running: judge by the place where they will meet
+        return (best, sp["t"] - g.sim_time) if sp is not None else (None, None)
+
+    def _opponent_strikes(self, a):
+        """Seconds until an opponent plays the shuttle (9 = not in sight)."""
+        g = self.g
+        best = 9.0
+        if g.shuttle.state == "flight" and g.shuttle.last == a.team:
+            for o in g.athletes:
+                ctl = g.ctl_of(o)
+                if o.team == a.team or ctl is None:
+                    continue
+                if o.pending is not None:
+                    best = min(best, o.pending["eta"] or 0.3)
+                elif ctl.plan is not None:
+                    best = min(best, max(0.0, ctl.plan["t"] - g.sim_time))
+        return best
+
+    def claims(self, a):
+        """Doubles: a waiting shot key on a shuttle within reach means 'mine!'."""
+        return a.intent is not None and self.incoming(a) and self.predict_contact(a) is not None
+
+    def run_factor(self, a):
+        """Running speed of the human while the racket is busy."""
+        clip, pend = a.char.clip, a.pending
+        if pend is not None:
+            return C.CHARGE_RUN if pend["charging"] and a.char.holding else C.SWING_RUN
+        return 0.58 if clip is not None and clip.name in SERVES and a.char.clip_t < clip.contact else 1.0
+
+    def run_off(self, a):
+        """Running after the stroke ends the rest of the follow-through."""
+        c = a.char
+        if a.pending is None and c.clip is not None and c.clip.name not in EMOTES and a.jump is None \
+                and c.clip_t > c.clip.contact + C.RUN_CANCEL:
+            c.clip = None
+
+    # ------------------------------------------------------------------ swings
     def swing(self, a, kind, charge=False):
-        """Start stroke `kind` for athlete a, on the ground or in the air."""
+        """Start stroke `kind` for athlete a right now, on the ground or in the air."""
         g = self.g
         c = a.char
         if a.pending is not None or a.dive is not None:
             return False
         if c.clip is not None and c.clip.name not in EMOTES and c.clip_t < c.clip.contact + 0.12:
             return False
-        if kind == "smash" and a.stamina < C.COST["smash"]:
-            if a is g.player:
-                g.ui.flash_stamina()
-                g.sfx("error", 0.7)
-                return False
-            kind = "clear"
-        p = self.predict_contact(a) or g.shuttle.pos
-        if a.jump is not None and kind != "smash" and p.z < 1.6:
-            p = Vec3(p.x, p.y, 2.2)            # jumping: every key means its overhead version
-        clip = shots.clip_for(kind, p.z, a.local_x(p), a.jump is not None)
-        c.play(clip, hold=True)
-        a.pending = dict(kind=kind, clip=clip, timer=C.SWING_WAIT, held=0.0, charging=charge, charge=0.0,
-                         t_charge=0.0, grace=None, late=False, eta=None, aim=[0, 0], total=0.0)
         if a is g.player:
-            a.pending["aim"] = g.controls.initial_aim()
-        elif kind == "smash":
-            a.pending["charge"] = min(random.uniform(0.1, 0.35 + g.ctl_of(a).p["smash_p"]),
+            clip = self._plan(a, kind)[0] or shots.clip_for(kind, 2.5, 0.3, a.jump is not None)
+            self._begin(a, kind, clip, g.controls.initial_aim(), air=not self.incoming(a))
+            return True
+        if kind == "smash" and a.stamina < C.COST["smash"]:
+            kind = "clear"
+        m = self._meeting(a, kind, tmin=C.MIN_SWING)
+        if m is not None:
+            clip = m[1]
+        else:
+            p = self.predict_contact(a) or g.shuttle.pos
+            clip = self.clip_for(a, kind, p)
+        c.play(clip)
+        a.pending = self._new_swing(kind, clip, charge, [0, 0])
+        if kind == "smash":
+            low = 0.35 if g.doubles else 0.1    # two defenders cover the court: it takes harder smashes to score
+            a.pending["charge"] = min(random.uniform(low, low + 0.25 + g.ctl_of(a).p["smash_p"]),
                                       max(0.0, (a.stamina - C.COST["smash"]) / C.CHARGE_EXTRA))
         return True
+
+    def _high_soon(self, a):
+        """The incoming shuttle can still be met overhead after a jump."""
+        g = self.g
+        if not self.incoming(a):
+            return False
+        for (t, p, v) in g.predict_path:
+            dt = t - g.sim_time
+            if dt > 0.6:
+                break
+            if dt >= C.JUMP_CROUCH and p.y * a.side > 0.05 and 1.9 <= p.z <= 3.3 \
+                    and math.hypot(p.x - a.pos.x, p.y - a.pos.y) < C.REACH + 0.3:
+                return True
+        return False
 
     def to_air(self, a):
         """The athlete jumps with a swing already loaded: keep it, as its airborne version."""
         pend = a.pending
-        if pend["clip"] in LOW_CLIPS or pend["grace"] is not None:
+        if a is self.g.player:                  # _blocked() has checked that there is something to jump for
+            self._retarget(a, shots.clip_for(pend["kind"], 2.6, 0.2, True))
+            return True
+        if pend["clip"] in LOW_CLIPS or pend["fixed"]:
             return False
-        clip = shots.clip_for(pend["kind"], 2.6, 0.2, True)
-        if clip != pend["clip"]:
-            pend["clip"] = clip
-            a.char.play(clip, hold=True)
-            a.char.clip_t = CLIPS[clip].hold_at * 0.6
+        self._retarget(a, shots.clip_for(pend["kind"], 2.6, 0.2, True))
         return True
 
     def release_charge(self):
@@ -164,83 +449,127 @@ class Hitting:
             g.fx.set_charge(a.key, pend["charge"] if pend["kind"] == "smash" else None,
                             a.char.sweet.getPos(g.render), a.pos)
 
-    def _approach(self, a, clip):
-        """(seconds until the shuttle is closest to the racket, distance then, shuttle point)."""
-        g = self.g
-        best = (None, 9.0, None)
-        for (t, p, v) in g.predict_path:
-            dt = t - g.sim_time
-            if dt < 0.0:
-                continue
-            if dt > C.SWING_LOOKAHEAD:
-                break
-            if p.y * a.side <= 0.03:
-                continue
-            cp = self.contact_point(a, clip, min(dt, 0.35))
-            d = (p - cp).length()
-            if d < best[1]:
-                best = (dt, d, p)
-        return best
-
     def step(self, a, dt, rdt):
-        """Advance the pending swing of one athlete; plays the shuttle when it meets the racket."""
+        """Advance the pending swing of one athlete; plays the shuttle when the racket is there."""
         pend = a.pending
         if not pend:
             return
-        g = self.g
+        if pend["due"]:
+            self._contact(a, pend)
+            if a.pending is None:
+                return
         c = a.char
-        sh = g.shuttle
         self._charge(a, pend, rdt)
         pend["total"] += dt
-        eta, dist = None, 9.0
-        if self.incoming(a):
-            eta, dist, q = self._approach(a, pend["clip"])
-        pend["eta"] = eta
-        coming = eta is not None and dist < self.reach(a, pend["clip"]) + 1.1
-        # the racket head goes to meet the shuttle, and the whip starts just in time for it
-        if coming and c.clip is not None:
-            cp = self.contact_point(a, pend["clip"], min(eta, 0.35))
-            gap = q - cp
-            c.reach_for(gap)
-            if eta < 0.40 and a.jump is None:
-                # last adjusting step / lunge so that racket and shuttle really meet
-                gap.z = 0.0
-                m = gap.length()
-                if m > 0.06:
-                    lim = C.ASSIST[g.view_name]["lunge"] if a is g.player else C.AI_LUNGE
-                    a.pos += gap * (min(lim, m / max(0.05, eta)) * dt / m)
-            if c.holding and not pend["charging"] and eta <= c.clip.contact - c.clip_t + 0.5 * dt:
-                c.release()
-            elif c.holding and eta <= c.clip.contact - c.clip.hold_at + 0.5 * dt:
-                pend["charging"] = False
-                c.release()
-            if not c.holding and c.clip_t < c.clip.contact:
-                # stay in step with the shuttle: a late swing whips faster, an early one eases in
-                c.clip_speed = max(0.75, min(3.2, (c.clip.contact - c.clip_t) / max(0.008, eta)))
-        if c.clip and c.clip_t >= c.clip.hold_at - 0.01:
-            pend["held"] += dt
-        if not pend["charging"] and pend["grace"] is None and not coming:
-            pend["timer"] -= dt
-        if self.incoming(a) and self.in_reach(a, pend["clip"], sh.pos):
-            d0 = (sh.pos - self.contact_point(a, pend["clip"])).length()
-            nxt = sh.pos + sh.vel * dt
-            d1 = (nxt - self.contact_point(a, pend["clip"], dt)).length()
-            if d1 >= d0 - 0.002 or d0 < 0.16 or nxt.z < 0.16 or nxt.y * a.side <= 0.05:
-                self._strike(a)
-                return
-        if pend["grace"] is not None:
-            pend["grace"] -= dt
-            if pend["grace"] <= 0:
-                self.cancel(a)
-        elif pend["timer"] <= 0 or pend["total"] > 2.6:
-            # nothing came: the swing goes through, with a short late-contact window
-            pend["grace"] = 0.16
-            pend["late"] = True
-            c.release()
-            g.sfx("hover", 0.3)
+        human = a is self.g.player
+        near = self._aim_swing(a, pend, dt) if self.incoming(a) and c.clip is not None else False
+        if not near:
+            pend["eta"] = None
+        if self._flow(a, pend, dt):
+            return
+        if near:
+            self._step_in(a, pend, dt)
+        if pend["due"]:
+            return
+        if c.clip is None or c.clip_t > c.clip.contact + C.LATE_CONTACT:
+            self.cancel(a)                      # the swing went through without a shuttle
+        elif not human and not near and pend["total"] > C.SWING_WAIT:
+            self.cancel(a)
+
+    def _aim_swing(self, a, pend, dt):
+        """Decide when and with which stroke racket and shuttle meet.  Returns whether they can."""
+        g = self.g
+        c = a.char
+        left = c.clip.contact - c.clip_t
+        if pend["missed"]:
+            return False
+        if pend["fixed"]:
+            if pend["shot"] != g.shot_id:       # the net has thrown it off its path
+                pend["missed"] = True
+                return False
+            pend["eta"] = eta = pend["t"] - g.sim_time
+            pend["due"] = eta < 0.5 * dt
+            return True
+        if left < -0.5 * dt:
+            return False
+        # a late swing takes a short backswing, but it always needs some time
+        m = self._meeting(a, pend["kind"], pend["clip"], min(C.MIN_SWING, max(dt, left / C.SWING_RATE)))
+        if m is None or m[2] > C.STRETCH + 1.5:
+            return False
+        eta, clip, far = m
+        if clip != pend["clip"]:
+            self._retarget(a, clip)
+            left = c.clip.contact - c.clip_t
+        pend["t"], pend["eta"] = g.sim_time + eta, eta
+        if far > C.STRETCH and eta > C.WHIP_TIME + dt:
+            return True                         # not in reach yet: decide when the whip begins
+        if min(left, eta) <= C.WHIP_TIME + 0.5 * dt:
+            pend["fixed"], pend["shot"] = True, g.shot_id
+            if far > C.STRETCH:                 # it is going past: swing at the air rather than pretend
+                pend["missed"] = True
+                return False
+            pend["due"] = eta < 0.5 * dt
+        return True
+
+    def _step_in(self, a, pend, dt):
+        """The last adjusting step of the body, and the racket head reaching for the shuttle."""
+        eta = max(0.0, pend["eta"])
+        q = self.shuttle_at(self.g.sim_time if pend["due"] else pend["t"])
+        gap = q - self.contact_point(a, pend["clip"], eta)
+        lim = self.lunge(a)
+        if eta < 0.40 and lim:
+            m = gap.xy.length()
+            if m > 0.03:
+                v = Vec3(gap.x, gap.y, 0) * (min(lim, m / max(0.05, eta)) / m)
+                a.pos += v * dt
+                gap -= v * dt
+        a.char.reach_for(gap)
+
+    def _flow(self, a, pend, dt):
+        """Pace the swing: a backswing stretched to the time left, then the whip at full speed, so that the
+        racket never stands still and reaches its contact point in the same frame as the shuttle.  Only a held K
+        stops it in the loaded position.  Returns True when the swing was put back to an intent."""
+        c = a.char
+        human = a is self.g.player
+        if c.clip is None:
+            return False
+        left = c.clip.contact - c.clip_t
+        eta = pend["eta"]
+        if pend["air"]:
+            pend["air"] = not self.incoming(a)
+            return False
+        if human and eta is None and left > C.WHIP_TIME and self.g.movement.spot is not None:
+            eta = self.g.movement.spot["t"] - self.g.sim_time       # still running there
+        if pend["charging"]:
+            c.clip_speed = 1.0
+            c.holding = eta is not None and eta > c.clip.contact - c.clip.hold_at
+            pend["charging"] = c.holding
+            return False
+        c.holding = False
+        if eta is None:
+            c.clip_speed = 1.0
+            return False
+        time = eta + dt                         # the clip still advances in this frame
+        if pend["due"]:
+            c.clip_speed = left / dt if left > 0.0 else 0.35
+        elif left > C.WHIP_TIME and not pend["fixed"]:
+            if human and eta > C.SWING_BACK:       # K let go early, or the shuttle got away: run on, swing in time
+                a.intent = dict(kind=pend["kind"], aim=pend["aim"], t=0.0, held=0.0, charge=pend["charge"], air=False,
+                                left=C.INPUT_BUFFER)
+                a.pending = c.clip = None
+                self.g.fx.set_charge(a.key, None)
+                return True
+            c.clip_speed = max(0.25, (left - C.WHIP_TIME) / max(0.5 * dt, time - C.WHIP_TIME))
+        else:
+            c.clip_speed = left / time
+        if c.clip_speed > C.SWING_RATE and left > 0.0:
+            # too late for a full backswing: start further into the clip, blended from wherever the racket is
+            c.skip_to(c.clip.contact - C.SWING_RATE * time, max(0.05, min(0.15, eta)))
+            c.clip_speed = C.SWING_RATE
+        return False
 
     def cancel(self, a):
-        a.pending = None
+        a.pending = a.intent = None
         self.g.fx.set_charge(a.key, None)
 
     # ------------------------------------------------------------------ contact
@@ -248,27 +577,46 @@ class Hitting:
         """Shot the pending swing will most likely produce (aim reticle)."""
         p = self.predict_contact(a) or self.g.shuttle.pos
         z = max(p.z, 2.4) if a.jump is not None else p.z
-        return shots.resolve(a.pending["kind"], z, p.y, a.stamina, a.airborne)
+        return shots.resolve((a.pending or a.intent)["kind"], z, p.y, a.stamina, a.airborne)
 
     def _player_target(self, a, shot, quality, aim):
         tx, depth = shots.aim_point(shot, aim)
         sig = 0.15 * (1.0 + (1.0 - quality) * 1.4) * (1.6 if a.stamina < 15 else 1.0)
         return tx + random.gauss(0, sig), depth + random.gauss(0, sig * (0.5 if shot in ("net", "drop") else 1.0))
 
-    def _strike(self, a):
+    def _contact(self, a, pend):
+        """The last frame showed the moment of contact: if the racket really was at the shuttle, it is hit.  If
+        the arm did not quite get there, the two have a few more frames to meet."""
         g = self.g
         sh = g.shuttle
+        pend["due"] = False
+        if not self.incoming(a) or sh.pos.y * a.side <= 0.0:
+            pend["missed"] = True
+            return
+        p = sh.pos + sh.vel * sh.acc
+        gap = (a.char.sweet.getPos(g.render) - p).length()
+        if gap <= C.HIT_GAP and p.z > 0.03 and p.y * a.side > 0.03:
+            pend["at"] = p
+            self._strike(a)
+        else:
+            pend["late"] = True
+            pend["tries"] += 1
+            pend["missed"] = pend["tries"] > C.LATE_FRAMES or gap > C.HIT_GAP + 0.6
+            pend["t"] = g.sim_time              # that is: once more in the next frame
+
+    def _strike(self, a):
+        g = self.g
         pend = a.pending
         human = a is g.player
-        p = Vec3(sh.pos)
+        if human:
+            self.last_kind = pend["kind"]
+        p = pend["at"]
         air = a.airborne and a.z > 0.08
         shot = shots.resolve(pend["kind"], p.z, p.y, a.stamina, air)
         quality = 1.0
         if human:
-            # waiting a long time in the loaded position costs a little precision
-            quality = max(0.35, 1.0 - 0.5 * max(0.0, pend["held"] - pend["t_charge"] - 0.7))
-            if pend["late"]:
-                quality = min(quality, 0.6)
+            quality = 0.6 if pend["late"] else 1.0
+            self.action = None if self.action and self.action[0] == "dive" else self.action
             tx, ty = self._player_target(a, shot, quality, pend["aim"])
             g.fx.set_aim(Vec3(*shots.aim_point(shot, pend["aim"]), 0), C.SHOT_COLORS.get(shot, (0.4, 0.9, 1.0, 1)),
                          hold=0.6)
@@ -279,22 +627,17 @@ class Hitting:
         if shot in C.SMASHES:
             base, extra = C.JUMP_SPEED if shot == "jump_smash" else C.SMASH_SPEED
             speed = base + extra * charge
-        # launch from where the racket actually meets the shuttle
-        cp = self.contact_point(a, pend["clip"])
-        if (cp - p).length() < 1.1:
-            p += (cp - p) * 0.5
-            p.z = max(0.15, p.z)
-            if p.y * a.side <= 0.05:
-                p.y = a.side * 0.06
+        p.z = max(0.15, p.z)
+        if p.y * a.side <= 0.05:
+            p.y = a.side * 0.06
         v = PH.solve_shot(shot, (p.x, p.y, p.z), (tx, ty), speed)
         if (not human and g.ctl_of(a).fault == "net") or (human and pend["late"] and random.random() < 0.10):
             v = self.into_net(p, v)
         a.stamina = max(0.0, a.stamina - C.COST[shot] - C.CHARGE_EXTRA * charge)
-        a.pending = None
+        a.pending = a.intent = None
         a.char.release()
         if a.char.clip is not None:
             a.char.clip_speed = 1.0
-            a.char.skip_to(a.char.clip.contact - 0.012)
         g.fx.set_charge(a.key, None)
         g.flight.launch(a, shot, p, v)
         self._feedback(a, shot, p, Vec3(*v).length(), charge, air)
@@ -304,6 +647,7 @@ class Hitting:
         human = a is g.player
         big = shot in C.SMASHES
         heavy = big and (charge >= 0.65 or speed >= 92.0)
+        near = 1.0 if a.side < 0 else 0.72      # strokes on the far side of the court are quieter
         g.last_charge = charge
         if big:
             a.stats["smash"] += 1
@@ -328,13 +672,13 @@ class Hitting:
             g.fx.burst(p, (1.0, 0.35, 0.15, 1), 2.1, 0.4)
             g.fx.burst(p, (1.0, 0.8, 0.4, 1), 1.35, 0.3, ring=False)
         if big:
-            g.sfx("smash", 1.0, 0.82 if heavy else 1.0)
+            g.sfx("smash", (1.0 if heavy else 0.8) * near, 0.93 if heavy else 1.04)
             if heavy:
-                g.sfx("cheer", 0.40)
+                g.sfx("ooh", 0.45)
         elif shot in ("drop", "net", "block"):
-            g.sfx("hit_light", 0.8)
+            g.sfx("hit_light", 0.6 * near)
         else:
-            g.sfx("hit", 0.9, random.uniform(0.95, 1.05))
+            g.sfx("hit", 0.8 * near, 1.08 if shot == "drive" else 1.0)
         kmh = int(speed * 3.6)
         if human:
             if heavy:
@@ -364,8 +708,7 @@ class Hitting:
 
     # ------------------------------------------------------------------ serve
     def hold_serve(self, a):
-        self.pending_serve = None
-        self.queued = None
+        self.pending_serve = self.action = self.last_kind = None
         a.char.play("serve_high", hold=True)
 
     def serve(self, a, kind):

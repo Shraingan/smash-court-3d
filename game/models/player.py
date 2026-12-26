@@ -1,19 +1,42 @@
 """The badminton player's body: joint skeleton plus procedurally modelled skin, kit, hair and racket.
 
-Purely the rig and its geometry.  Animation lives in anim/ and only touches the joint nodes
-(hips, spine, chest, neck, head, sh, el, wr, thigh, shin, foot); joint names and offsets are the
-contract between the two."""
+Animation lives in anim/ and only touches the joint nodes (hips, spine, chest, neck, head, sh, el, wr,
+thigh, shin, foot); joint names and offsets are the contract between the two.
+
+Two kinds of geometry hang on that skeleton:
+  rigid   hands, shoes, head, hair, bands: flattened to one Geom per joint and material
+  soft    limbs, neck, jersey, shorts: skinned across the joints with half-way bones (_Bend), so
+          knees, elbows, hips and shoulders bend without seams.  A cull callback refreshes the bones
+          once per rendered frame, only for players that are on screen.
+Shapes are modelled once and shared by all players; kit prints are painted into one texture each."""
 import math
-from panda3d.core import Vec3, TextNode
+from panda3d.core import (
+    CallbackNode, ClockObject, NodePath, OmniBoundingVolume, PythonCallbackObject, UserVertexTransform, Mat4, Vec3)
 from . import racket as RK
-from ..view import shaders as _S
+from .. import boot
+from .head import build_head
 from ..anim.skeleton import FORE, HIP_H, SHIN, SHOULDER, THIGH, UPPER
 from .surface import (
-    GUM_SOLE, HAIR, SHORTS, SKIN, SOCK, _Curve, _Head, _MATS, _PSurf, _Prof, _Rng, _cdist, _col,
-    _curve1, _dir_to_ll, _ell, _g, _grid_np, _lerp, _lum, _mixc, _mulc, _slerp, _sst, _tube,
-    _wrap_pi)
+    GUM_SOLE, HAIR, SHORTS, SKIN, SOCK, TAU, _Bend, _Canvas, _Curve, _PSurf, _Prof, _Soft, _cdist,
+    _col, _curve1, _g, _grid_np, _lerp, _lum, _material, _mixc, _mulc, _span, _sst, _tube, _wrap_pi)
 
 LHAND_H = -90.0
+NEUTRAL = (0.93, 0.93, 0.93, 1.0)       # skin is modelled in grey tints; each player's tone is a colour scale
+WARMTH = (1.15, 1.02, 0.91)             # the hall light is cold: keeps skin from turning grey
+HIP = Vec3(0.092, 0.0, -0.06)
+ARM_BIND = Vec3(math.sin(math.radians(35)), 0.0, -math.cos(math.radians(35)))   # sleeves are cut for a raised arm
+# number: (name on the back, look in head.STYLES, head scale x / y / z)
+LOOKS = {
+    "1": ("YUFENG", "spiky", (1.09, 1.08, 1.04)),
+    "2": ("LINGXI", "swept", (1.08, 1.08, 1.04)),
+    "8": ("KESTREL", "quiff", (1.09, 1.08, 1.04)),
+    "5": ("VORTA", "curtain", (1.08, 1.08, 1.04)),
+}
+_CACHE = {}
+
+
+def _tint(c):
+    return (c[0] * WARMTH[0] / NEUTRAL[0], c[1] * WARMTH[1] / NEUTRAL[1], c[2] * WARMTH[2] / NEUTRAL[2], 1.0)
 
 
 class PlayerBody:
@@ -33,7 +56,7 @@ class PlayerBody:
         self.hips = r.attachNewNode("hips"); self.hips.setZ(HIP_H)
         self.thigh = {}; self.shin = {}; self.foot = {}
         for side, sx in (("R", 1), ("L", -1)):
-            th = self.hips.attachNewNode("thigh" + side); th.setPos(sx * 0.092, 0, -0.06)
+            th = self.hips.attachNewNode("thigh" + side); th.setPos(sx * HIP.x, HIP.y, HIP.z)
             kn = th.attachNewNode("knee" + side); kn.setZ(-THIGH)
             an = kn.attachNewNode("ankle" + side); an.setZ(-SHIN)
             ft = an.attachNewNode("foot" + side)
@@ -62,177 +85,619 @@ class PlayerBody:
 
         # ---- palette ----
         white = (0.97, 0.97, 0.98, 1.0)
-        pal = dict(
-            shirt=_col(shirt), accent=_col(accent), skin=_col(skin), hair=_col(hair),
-            shirt_dark=_col(shirt, 0.60), shirt_deep=_col(shirt, 0.36),
-            shorts=SHORTS, shorts_dark=_col(SHORTS, 0.6), white=white,
+        P = dict(
+            shirt=_col(shirt), accent=_col(accent), skin=NEUTRAL, tone=_mulc(_tint(skin), NEUTRAL), hair=_col(hair),
+            shirt_dark=_col(shirt, 0.60), shirt_deep=_col(shirt, 0.36), white=white,
             acc2=_col(accent) if _cdist(accent, white) > 0.25 else _col(shirt),
-            num=(1, 1, 1, 1) if _lum(shirt) < 0.76 else (0.12, 0.14, 0.18, 1),
+            num=(1.0, 1.0, 1.0, 1.0) if _lum(shirt) < 0.76 else (0.12, 0.14, 0.18, 1.0),
         )
-        self._pal = pal
-        self._groups = {}
-        self._build_legs(pal)
-        self._build_torso(pal, number)
-        self._build_arms(pal)
-        self._build_head(pal, headband)
-        for g in self._groups.values():
-            g.flattenStrong()
+        self._tone = _tint(skin)
+        self._build_bones()
+        self._build_kit(P, number)
+        self._build_limbs(P)
+        self._build_head(P, headband, number)
 
-    def _geo(self, joint, mat):
-        key = (joint.getKey(), mat)
-        g = self._groups.get(key)
-        if g is None:
-            g = joint.attachNewNode("geo_" + mat)
-            gl, sp = _MATS[mat]
-            _S.glossy(g, gl, sp)
-            self._groups[key] = g
-        return g
+    def _build_bones(self):
+        """Half-way bones of every joint that is skinned over, refreshed from the cull traversal."""
+        self._still = UserVertexTransform("still")
+        self._still.setMatrix(Mat4.identMat())
+        self._bend = {"chest": _Bend(self.chest, (0, 0, 0.22)), "spine": _Bend(self.spine, (0, 0, 0.09)),
+                      "head": _Bend(self.head, (0, 0, 0.065))}
+        self._lift = {}
+        for side, sx in (("R", 1), ("L", -1)):
+            self._bend.update({
+                "sh" + side: _Bend(self.sh[side], (sx * SHOULDER.x, 0, SHOULDER.z), (sx * ARM_BIND.x, 0, ARM_BIND.z)),
+                "el" + side: _Bend(self.el[side], (0, 0, -UPPER)),
+                "wr" + side: _Bend(self.wr[side], (0, 0, -FORE), (0, 0, -1)),
+                "hip" + side: _Bend(self.thigh[side], (sx * HIP.x, HIP.y, HIP.z), turned=True),
+                "knee" + side: _Bend(self.shin[side], (0, 0, -THIGH)),
+                "foot" + side: _Bend(self.foot[side], (0, 0, -SHIN), turned=True),
+            })
+            self._lift[side] = UserVertexTransform("lift")
+        self._frame = -1
+        cb = CallbackNode("bones")
+        cb.setCullCallback(PythonCallbackObject(self._update_bones))
+        cb.setBounds(OmniBoundingVolume())
+        cb.setFinal(True)
+        self.root.attachNewNode(cb, -100)
+        self._update_bones()
+
+    def _update_bones(self, _data=None):
+        frame = ClockObject.getGlobalClock().getFrameCount()
+        if _data is not None and frame == self._frame:
+            return                                   # the shadow camera already did it
+        self._frame = frame
+        for b in self._bend.values():
+            b.update()
+        # a raised thigh pushes the front of the jersey hem up and forward
+        for side, sx in (("R", 1), ("L", -1)):
+            d = self.thigh[side].getQuat().xform(Vec3(0, 0, -1))
+            k = max(0.0, d.y - 0.15)
+            self._lift[side].setMatrix(Mat4.translateMat(0.0, 0.050 * k, 0.085 * k))
+
+    # ---- shared shapes
+    def _rigid(self, key, joint, build):
+        """Attach the rigid part `key` (returns its nodes); build(root) models it the first time only."""
+        tpl = _CACHE.get(key)
+        if tpl is None:
+            tpl = _CACHE[key] = boot.cached("body_" + (key if isinstance(key, str) else key[0]), key,
+                                            lambda: self._model_rigid(build))
+        nodes = [n.copyTo(joint) for n in tpl.getChildren()]
+        for c in nodes:
+            if c.getName() == "geo_skin":
+                c.setColorScale(self._tone)
+        return nodes
+
+    def _model_rigid(self, build):
+        tpl = self._tpl = NodePath("tpl")
+        build(tpl)
+        for n in tpl.getChildren():
+            if n.getName().startswith("geo_"):
+                n.flattenStrong()
+            else:
+                n.removeNode()
+        return tpl
 
     def _put(self, np, joint, mat, pos=None, hpr=None):
-        np.reparentTo(self._geo(joint, mat))
+        """Place a mesh under `joint` (inside the template being built) and batch it by material."""
+        np.reparentTo(joint)
         if pos is not None:
             np.setPos(pos)
         if hpr is not None:
             np.setHpr(hpr)
+        g = self._tpl.find("geo_" + mat)
+        if g.isEmpty():
+            g = self._tpl.attachNewNode("geo_" + mat)
+            _material(g, mat)
+        np.wrtReparentTo(g)
         return np
 
-    # ------------------------------------------------------------ legs & shorts
-    def _build_legs(self, P):
-        TAU = 2.0 * math.pi
-        sh, shd, acc = P["shorts"], P["shorts_dark"], P["accent"]
-        skin = P["skin"]
+    def _soft(self, key, joint, mat, bones, build, tex=None, reach=0.55):
+        """Attach the skinned part `key`; build(soft) models it the first time only."""
+        s = _CACHE.get(key)
+        if s is None:
+            def model():
+                soft = _Soft()
+                build(soft)
+                return soft.store()
+            s = _CACHE[key] = _Soft.load(boot.cached("soft_" + (key if isinstance(key, str) else key[0]), key, model))
+        np = joint.attachNewNode("geo_" + mat)
+        s.node(mat, [self._still] + bones, reach).reparentTo(np)
+        _material(np, mat)
+        if mat == "skin":
+            np.setColorScale(self._tone)
+        if tex is not None:
+            np.setTexture(tex)
+        return np
 
-        def shorts_col(a, z, p, u, v):
-            # subtle fabric shading: slightly lighter on top of the glutes, darker underneath
-            return _col(sh, 0.92 + 0.12 * _sst(-0.13, 0.02, z))
+    # ------------------------------------------------------------ jersey & shorts
+    def _build_kit(self, P, number):
+        tex = boot.cached_texture("kit_" + number, sorted(P.items()), lambda: self._paint_kit(P, number))
+        B = self._bend
+        self._soft("belly", self.spine, "jersey", [B["chest"].half, B["spine"].back, self._lift["R"], self._lift["L"]],
+                   lambda s: self._model_jersey(s, "belly"), tex)
+        self._soft("chest", self.chest, "jersey", [B["chest"].back], lambda s: self._model_jersey(s, "chest"), tex)
+        for side, sx in (("R", 1), ("L", -1)):
+            b = B["sh" + side]
+            self._soft("sleeve" + side, self.chest, "jersey", [b.half, b.full],
+                       lambda s, sx=sx: self._model_sleeve(s, sx), tex)
+        self._soft("shorts", self.hips, "shorts",
+                   [B["hipR"].half, B["hipR"].full, B["hipL"].half, B["hipL"].full], self._model_shorts, tex)
+        self._rigid(("collar", P["accent"], P["shirt_deep"]), self.chest, lambda r: self._model_collar(r, P))
+        # the printed number is part of the kit texture; the node stays for whoever looks it up
+        self._num = self.chest.attachNewNode("num")
+
+    # kit texture: jersey body on top, sleeves and shorts below (1024 x 1024 px)
+    @staticmethod
+    def _uv_body(a, z):
+        return a / TAU, 1.0 - (0.515 - z) / 0.635 * 0.625
+
+    @staticmethod
+    def _uv_sleeve(a, s):
+        return (a + math.pi) / TAU * 0.5, 1.0 - (648.0 + (s + 0.085) / 0.25 * 176.0) / 1024.0
+
+    @staticmethod
+    def _uv_leg(a, z):
+        return 0.5 + (a + math.pi) / TAU * 0.5, 1.0 - (648.0 + (0.05 - z) / 0.30 * 368.0) / 1024.0
+
+    def _paint_kit(self, P, number):
+        shirt, dark, deep, acc = P["shirt"], P["shirt_dark"], P["shirt_deep"], P["accent"]
+        lite = _mixc(shirt, (1, 1, 1, 1), 0.16)
+        cv = _Canvas(1024, 1024, shirt)
+
+        def px(a, z):
+            u, v = self._uv_body(a, z)
+            return u * 1024.0, (1.0 - v) * 1024.0
+
+        # body: the colour deepens towards the hem
+        cv.shade(330, 640, deep, 0.0, 0.62)
+        # feather blades sweeping up from the hem, front and back
+        for mid in (0.25, 0.75):
+            for i, (col, al) in enumerate(((dark, 0.75), (lite, 0.55), (dark, 0.60), (lite, 0.40), (deep, 0.55), (acc, 0.95))):
+                x0 = mid - 0.205 + 0.050 * i
+                w = 0.050 if i < 5 else 0.007
+                tip = 0.19 + 0.030 * i
+                lf, rt = [], []
+                for k in range(15):
+                    f = k / 14.0
+                    z = _lerp(-0.12, tip, f)
+                    bend = 0.030 * f + 0.095 * f * f
+                    lf.append(((x0 + bend) * 1024.0, px(0, z)[1]))
+                    rt.append(((x0 + bend + w * (1.0 - f) ** 0.7) * 1024.0, px(0, z)[1]))
+                cv.poly([lf + rt[::-1]], col, al)
+        # dark side panels with an accent edge, waisted
+        for c in (0.0, 0.5, 1.0):
+            hw = _curve1([(-0.13, 0.062), (0.04, 0.036), (0.18, 0.033), (0.30, 0.044), (0.40, 0.060)])
+            zs = [_lerp(-0.13, 0.40, k / 20.0) for k in range(21)]
+            for col, grow in ((acc, 0.0055), (deep, 0.0)):
+                lf = [((c - hw(z) - grow) * 1024.0, px(0, z)[1]) for z in zs]
+                rt = [((c + hw(z) + grow) * 1024.0, px(0, z)[1]) for z in zs]
+                cv.poly([lf + rt[::-1]], col)
+        # hem
+        y = px(0, -0.103)[1]
+        cv.poly([[(0, y), (1024, y), (1024, 640), (0, 640)]], deep)
+        cv.poly([[(0, y - 5), (1024, y - 5), (1024, y - 1), (0, y - 1)]], acc)
+        # chest: little shuttle-feather emblem and number
+        ex, ey = px(math.pi / 2 - 0.52, 0.375)
+        for k in (-1, 0, 1):
+            cv.poly([[(ex + k * 3, ey + 17), (ex + k * 13 - 5, ey - 13 + abs(k) * 4), (ex + k * 15, ey - 19 + abs(k) * 5),
+                      (ex + k * 13 + 5, ey - 13 + abs(k) * 4)]], acc)
+        cv.poly([[(ex - 6, ey + 19), (ex + 6, ey + 19), (ex + 4, ey + 25), (ex - 4, ey + 25)]], P["num"])
+        nx, ny = px(math.pi / 2 + 0.52, 0.375)
+        cv.number(number, nx, ny - 22, 46, P["num"])
+        # back: name and number
+        cx, ny = px(1.5 * math.pi, 0.345)
+        name = LOOKS.get(number, ("",))[0]
+        if name:
+            cv.text(name, cx, px(0, 0.372)[1], 40, P["num"])
+        cv.number(number, cx, ny, 205, P["num"], deep, 6.0)
+
+        # sleeves: solid shoulder, darker towards the cuff, slanted accent flash
+        cv.shade(700, 832, deep, 0.0, 0.70, 0, 512)
+        cv.poly([[(120, 800), (250, 716), (286, 716), (180, 800)]], dark, 0.8)
+        cv.poly([[(188, 800), (294, 716), (302, 716), (200, 800)]], acc)
+        cv.poly([[(0, 803), (512, 803), (512, 840), (0, 840)]], deep)
+        cv.poly([[(0, 798), (512, 798), (512, 803), (0, 803)]], acc)
+
+        # shorts
+        fab = _mixc(SHORTS, P["shirt"], 0.06)
+        cv.poly([[(512, 640), (1024, 640), (1024, 1024), (512, 1024)]], fab)
+        cv.poly([[(0, 840), (512, 840), (512, 1024), (0, 1024)]], fab)
+        u = 768.0                                   # outer side of the leg
+        cv.poly([[(u - 40, 640), (u + 24, 640), (u + 64, 1010), (u - 8, 1010)]], P["shirt"])
+        cv.poly([[(u + 24, 640), (u + 31, 640), (u + 72, 1010), (u + 64, 1010)]], P["accent"])
+        cv.poly([[(512, 1000), (1024, 1000), (1024, 1024), (512, 1024)]], _col(fab, 0.65))
+        return cv.texture("kit_" + number)
+
+    # ---- cloth folds: (angle, height, tilt, width, length, depth); mirrored left / right where useful
+    FOLDS = [(a if m > 0 else math.pi - a, z, t * m, w, l, d) for m in (1, -1) for a, z, t, w, l, d in (
+        (0.62, 0.330, 0.90, 0.016, 0.070, 0.0042), (0.40, 0.255, 0.60, 0.018, 0.090, 0.0050),
+        (0.75, 0.165, 0.32, 0.016, 0.085, 0.0042), (0.30, 0.105, -0.25, 0.017, 0.080, 0.0050),
+        (0.95, 0.070, -0.40, 0.016, 0.080, 0.0036), (0.45, 0.020, -0.80, 0.018, 0.075, 0.0046),
+        (-0.55, 0.335, -0.85, 0.017, 0.075, 0.0046), (-0.40, 0.250, -0.50, 0.018, 0.090, 0.0050),
+        (-0.80, 0.180, -0.25, 0.017, 0.095, 0.0050), (-0.55, 0.105, 0.20, 0.018, 0.085, 0.0054),
+        (-1.05, 0.085, 0.25, 0.016, 0.085, 0.0040), (-0.45, 0.025, 0.75, 0.018, 0.080, 0.0046))]
+
+    @classmethod
+    def _fold(cls, a, z):
+        d = 0.0
+        for a0, z0, t, w, l, dep in cls.FOLDS:
+            dz = z - z0
+            if abs(dz) > 0.16:
+                continue
+            dx = _wrap_pi(a - a0) * 0.155
+            if abs(dx) > 0.16:
+                continue
+            c, s = math.cos(t), math.sin(t)
+            al, pr = dx * c + dz * s, -dx * s + dz * c
+            k = _g(al, l)
+            d += dep * k * (_g(pr, w) - 0.75 * _g(pr - 1.7 * w, w))
+        # long soft waves hanging into the hem
+        d += 0.0050 * _sst(0.10, -0.10, z) * math.sin(5.0 * a + 0.7) + 0.0025 * _sst(0.04, -0.11, z) * math.sin(11.0 * a)
+        return d
+
+    @staticmethod
+    def _neckline(a):
+        return 0.500 - 0.024 * max(0.0, math.sin(a)) ** 1.5
+
+    def _torso_surf(self):
+        def tdef(p, a, z):
+            sa, ca = math.sin(a), math.cos(a)
+            front, back = max(0.0, sa), max(0.0, -sa)
+            ax = abs(p.x)
+            d = 0.0
+            # pectorals with a soft lower edge, sternum valley, flat stomach
+            pz = z - 0.355
+            d += 0.0085 * math.exp(-(pz / (0.034 if pz < 0 else 0.065)) ** 2) * _g(ax - 0.068, 0.055) * front ** 1.2
+            d -= 0.0035 * _g(p.x, 0.018) * _g(z - 0.33, 0.07) * front ** 3
+            d -= 0.0035 * _g(z - 0.10, 0.08) * front ** 2
+            # shoulder blades, spine groove, hollow of the back
+            d += 0.0090 * _g(z - 0.375, 0.055) * _g(ax - 0.082, 0.040) * back ** 1.2
+            d -= 0.0055 * _g(p.x, 0.016) * _g(z - 0.27, 0.15) * back ** 4
+            d -= 0.0060 * _g(z - 0.09, 0.07) * back ** 2
+            d += self._fold(a, z)
+            p.x += ca * d; p.y += sa * d
+            p.x += math.copysign(0.006, p.x) * _g(z - 0.30, 0.06) * (1.0 - abs(sa)) ** 1.5       # lats
+            p.z -= 0.012 * _sst(-0.02, -0.12, z) * sa * sa                                          # curved hem
+            return p
+
+        return _Prof([
+            (-0.120, 0.172, 0.130, 0.0, -0.004, 2.20), (-0.060, 0.165, 0.122, 0.0, -0.004, 2.20),
+            (0.000, 0.156, 0.113, 0.0, -0.002, 2.20), (0.070, 0.147, 0.105, 0.0, 0.000, 2.20),
+            (0.150, 0.147, 0.105, 0.0, 0.003, 2.20), (0.230, 0.156, 0.111, 0.0, 0.006, 2.25),
+            (0.300, 0.166, 0.117, 0.0, 0.008, 2.30), (0.360, 0.169, 0.117, 0.0, 0.007, 2.55),
+            (0.405, 0.164, 0.110, 0.0, 0.003, 2.80), (0.440, 0.151, 0.099, 0.0, -0.003, 2.70),
+            (0.465, 0.132, 0.088, 0.0, -0.007, 2.20), (0.485, 0.104, 0.076, 0.0, -0.010, 2.10),
+            (0.505, 0.072, 0.067, 0.0, -0.011, 2.00),
+        ], deform=tdef)
+
+    def _model_jersey(self, soft, part):
+        def shade(a, z, p, u, v):
+            k = 0.95 + 5.5 * self._fold(a, z)
+            k -= 0.16 * _g(z - 0.30, 0.06) * _g(1.0 - abs(math.cos(a)), 0.15)             # under the arms
+            k -= 0.10 * _g(p.x, 0.012) * _g(z - 0.27, 0.12) * max(0.0, -math.sin(a)) ** 4
+            return _col((1, 1, 1, 1), max(0.45, k))
+
+        def low(a, z):                                                 # belly, moves with the spine
+            i, h, _ = _span(z - 0.22, 0.10, 1.0)
+            push = _sst(0.03, -0.09, z) * max(0.0, math.sin(a)) ** 0.7
+            r = push * _sst(-0.35, 0.55, math.cos(a)) * 0.9
+            l = push * _sst(-0.35, 0.55, -math.cos(a)) * 0.9
+            k = i / max(1.0, r + l + 1e-6)
+            hem = min(0.75 * _sst(0.03, -0.12, z), max(0.0, i - (r + l) * k))
+            return max(0.0, i - hem - (r + l) * k), h, hem, r * k, l * k
+
+        def high(a, z):                                                # chest
+            _, h, f = _span(z - 0.22, 1.0, 0.10)
+            return f, h
+
+        T = self._torso_surf().surf()
+        if part == "chest":
+            T.mesh(lambda u, v: (TAU * u, _lerp(0.22, self._neckline(TAU * u), v)), 58, 15, shade, "chest",
+                   uv=self._uv_body, w=high, soft=soft, shift=Vec3(0, 0, -0.22))
+            return
+        T.mesh(lambda u, v: (TAU * u, _lerp(-0.120, 0.22, v)), 58, 20, shade, "belly", uv=self._uv_body, w=low, soft=soft)
+        T.lip(lambda u: TAU * u, -0.120, -1, 0.0024, 0.0, 58, _col((1, 1, 1, 1), 0.9), _col((1, 1, 1, 1), 0.35), "hem",
+              inner=0.05, uv=self._uv_body, w=low, soft=soft)
+
+    def _model_sleeve(self, soft, sx):
+        """Set-in sleeve: a tube that leaves the chest sideways and turns down along the raised arm."""
+        path = _Curve([(-0.085, -0.085, 0.000, 0.0, 0.064, 0.070), (-0.040, -0.040, -0.002, -6.0, 0.053, 0.071),
+                       (0.000, 0.000, -0.004, -26.0, 0.052, 0.066), (0.045, 0.030, -0.036, -47.0, 0.054, 0.063),
+                       (0.090, 0.0535, -0.0725, -55.0, 0.055, 0.062), (0.130, 0.0765, -0.1050, -55.0, 0.0565, 0.0625),
+                       (0.165, 0.0965, -0.1337, -55.0, 0.0595, 0.0650)])
+
+        def fold(a, s):
+            d = 0.0040 * _g(s - 0.055 - 0.018 * math.cos(a - 2.4), 0.011) * _sst(-0.2, -0.9, math.cos(a))
+            d += 0.0035 * _g(s - 0.095 - 0.020 * math.cos(a - 1.2), 0.012) * _sst(0.4, -0.6, math.cos(a))
+            d += 0.0030 * _sst(0.08, 0.165, s) * math.sin(4.0 * a + 1.0)
+            return d
+
+        def fn(a, s):
+            cx, cz, ph, ru, ry = path(s)
+            ph = math.radians(ph)
+            o = fold(a, s)
+            up = (ru + o) * math.cos(a)
+            return Vec3(sx * (SHOULDER.x + cx - math.sin(ph) * up), (ry + o) * math.sin(a), SHOULDER.z + cz + math.cos(ph) * up)
+
+        def hint(a, s, p):
+            cx, cz = path(s)[:2]
+            return p - Vec3(sx * (SHOULDER.x + cx), 0.0, SHOULDER.z + cz)
+
+        def shade(a, s, p, u, v):
+            k = 0.96 + 7.0 * fold(a, s) - 0.30 * _g(s, 0.06) * _sst(0.0, -0.9, math.cos(a))
+            return _col((1, 1, 1, 1), max(0.45, k))
+
+        def w(a, s):
+            return _span(s, 0.075, 0.080)
+
+        T = self._torso_surf()
+        body = T.surf()
+
+        def seam(a, s, p, n):                                          # shade the armhole like the body next to it
+            k = _sst(0.035, -0.030, s)
+            if k <= 0.0:
+                return n
+            z = min(0.480, p.z + 0.22)
+            rx, ry, cx, cy, pw = T.c(z)
+            q = n * (1.0 - k) + body.pn(math.atan2((p.y - cy) / ry, (p.x - cx) / rx), z)[1] * k
+            q.normalize()
+            return q
+
+        S = _PSurf(fn, hint, 1e-4, 1e-4)
+        S.mesh(lambda u, v: (_lerp(-math.pi, math.pi, u), _lerp(-0.085, 0.165, v)), 28, 16, shade, "sleeve",
+               uv=self._uv_sleeve, w=w, soft=soft, bend=seam)
+        S.lip(lambda u: _lerp(-math.pi, math.pi, u), 0.165, +1, 0.0024, 0.0, 28, _col((1, 1, 1, 1), 0.9),
+              _col((1, 1, 1, 1), 0.35), "cuff", inner=0.05, wrap=False, uv=self._uv_sleeve, w=w, soft=soft)
+
+    def _model_shorts(self, soft):
+        W = (1, 1, 1, 1)
 
         def pelvis_def(p, a, z):
             back = max(0.0, -math.sin(a))
-            p.y -= 0.010 * _g(z + 0.050, 0.040) * back ** 1.5 * (0.6 + 0.4 * _g(abs(p.x) - 0.07, 0.06))
+            p.y -= 0.013 * _g(z + 0.055, 0.042) * back ** 1.5 * (0.5 + 0.5 * _g(abs(p.x) - 0.07, 0.05))      # glutes
+            p.y += 0.004 * _g(z + 0.050, 0.050) * back ** 3 * _g(p.x, 0.014)
             return p
 
         pel = _Prof([
-            (0.072, 0.134, 0.088, 0.0, 0.002, 2.1),
-            (0.030, 0.146, 0.100, 0.0, -0.002, 2.15),
-            (-0.010, 0.155, 0.108, 0.0, -0.005, 2.2),
-            (-0.050, 0.160, 0.113, 0.0, -0.008, 2.25),
-            (-0.090, 0.154, 0.108, 0.0, -0.008, 2.25),
-            (-0.118, 0.124, 0.088, 0.0, -0.005, 2.2),
-            (-0.136, 0.072, 0.056, 0.0, -0.002, 2.0),
-            (-0.146, 0.0005, 0.0005, 0.0, 0.000, 2.0),
+            (0.080, 0.132, 0.090, 0.0, 0.002, 2.1), (0.030, 0.146, 0.101, 0.0, -0.002, 2.15),
+            (-0.010, 0.155, 0.108, 0.0, -0.005, 2.2), (-0.050, 0.159, 0.112, 0.0, -0.008, 2.25),
+            (-0.090, 0.152, 0.106, 0.0, -0.008, 2.25), (-0.118, 0.120, 0.086, 0.0, -0.005, 2.2),
+            (-0.138, 0.066, 0.054, 0.0, -0.002, 2.0), (-0.147, 0.0005, 0.0005, 0.0, 0.000, 2.0),
         ], deform=pelvis_def)
-        ps = pel.surf()
-        self._put(ps.mesh(lambda u, v: (TAU * u, _lerp(-0.146, 0.072, v)), 36, 12, shorts_col, "pelvis", wrap=True),
-                  self.hips, "shorts")
+        pel.surf().mesh(lambda u, v: (TAU * u, _lerp(-0.147, 0.080, v)), 36, 13,
+                        lambda a, z, p, u, v: _col(W, 0.78 + 0.22 * _sst(-0.13, -0.02, z) - 0.25 * _sst(0.0, 0.06, z)),
+                        "pelvis", wrap=True, uv=lambda a, z: (0.25, 0.09), w=lambda a, z: (1, 0, 0, 0, 0), soft=soft)
         for sx in (1, -1):
-            a0 = 0.0 if sx > 0 else math.pi
-            self._put(ps.mesh(lambda u, v, a0=a0: (a0 + (u - 0.5) * 0.17, _lerp(-0.118, -0.0, v)), 2, 6, acc,
-                              "hipstripe", off=0.0014), self.hips, "shorts")
+            def fold(a, z, sx=sx):
+                c = math.cos(a) * sx                                  # +1 outer side, -1 inner side
+                d = 0.0034 * _sst(-0.06, -0.24, z) * math.sin(5.0 * a * sx + 0.6)
+                for z0, tilt, dep in ((-0.045, 0.50, 0.0050), (-0.085, 0.42, 0.0042), (-0.125, 0.30, 0.0032)):
+                    q = z - z0 - tilt * 0.09 * c                       # drag lines fanning out from the crotch
+                    d += dep * (_g(q, 0.012) - 0.7 * _g(q - 0.020, 0.012)) * _sst(0.9, -0.5, c)
+                return d
 
-        # shorts leg: slightly flared tube with rolled hem + outer accent stripe
-        for side, sx in (("R", 1), ("L", -1)):
-            th, kn, ft = self.thigh[side], self.shin[side], self.foot[side]
+            def ldef(p, a, z, fold=fold):
+                d = fold(a, z)
+                p.x += math.cos(a) * d; p.y += math.sin(a) * d
+                return p
+
             leg = _Prof([
-                (0.005, 0.062, 0.066, -sx * 0.016, -0.004),
-                (-0.040, 0.078, 0.084, -sx * 0.008, -0.006),
-                (-0.100, 0.087, 0.092, -sx * 0.003, -0.006),
-                (-0.180, 0.090, 0.094, -sx * 0.001, -0.004),
-                (-0.236, 0.093, 0.096, 0.0, -0.002),
-            ], power=2.1)
+                (0.050, 0.060, 0.074, -sx * 0.018, -0.008), (0.000, 0.072, 0.087, -sx * 0.010, -0.010),
+                (-0.050, 0.080, 0.094, -sx * 0.004, -0.009), (-0.110, 0.0855, 0.096, -sx * 0.001, -0.006),
+                (-0.190, 0.0890, 0.099, 0.0, -0.002), (-0.250, 0.0920, 0.101, 0.0, -0.001),
+            ], power=2.1, deform=ldef)
+            at = Vec3(sx * HIP.x, HIP.y, HIP.z)
+
+            def w(a, z, sx=sx):
+                i, h, f = _span(-0.012 - z, 0.062, 0.095)
+                return (i, h, f, 0, 0) if sx > 0 else (i, 0, 0, h, f)
+
+            def uv(a, z, sx=sx):                                       # outer side in the middle of the print
+                return self._uv_leg(_wrap_pi(a if sx > 0 else math.pi - a) * 0.9999, z)
+
+            def shade(a, z, p, u, v, sx=sx, fold=fold):
+                k = 0.97 + 9.0 * fold(a, z) - 0.25 * _sst(0.0, -1.0, math.cos(a) * sx) * _sst(-0.20, -0.05, z)
+                return _col(W, max(0.45, k))
+
+            am = (lambda u: _lerp(-math.pi, math.pi, u)) if sx > 0 else (lambda u: _lerp(0.0, TAU, u))
             ls = leg.surf()
-            self._put(ls.mesh(lambda u, v: (TAU * u, _lerp(-0.236, 0.005, v)), 24, 8, shorts_col, "shortleg", wrap=True),
-                      th, "shorts")
-            self._put(ls.lip(lambda u: TAU * u, -0.236, -1, 0.0028, 0.0, 24, _col(sh, 0.9), shd, "shorthem"), th, "shorts")
-            a_out = 0.0 if sx > 0 else math.pi
-            self._put(ls.mesh(lambda u, v, a=a_out: (a + (u - 0.5) * 0.20, _lerp(-0.228, 0.0, v)), 2, 8, acc,
-                              "legstripe", off=0.0015), th, "shorts")
-            self._put(ls.mesh(lambda u, v, a=a_out: (a + sx * 0.135 + (u - 0.5) * 0.035, _lerp(-0.228, 0.0, v)), 1, 8,
-                              P["shirt"], "legpip", off=0.0015), th, "shorts")
+            ls.mesh(lambda u, v, am=am: (am(u), _lerp(-0.250, 0.050, v)), 30, 15, shade, "leg", uv=uv, w=w, soft=soft, shift=at)
+            ls.lip(am, -0.250, -1, 0.0026, 0.0, 30, _col(W, 0.9), _col(W, 0.35), "hem", inner=0.07, wrap=False,
+                   uv=uv, w=w, soft=soft, shift=at)
 
-            # thigh (only the part below the hem is visible; top kept inside the shorts)
-            def thigh_def(p, a, z, sx=sx):
-                f = -z / THIGH
-                sa, ca = math.sin(a), math.cos(a)
-                med = max(0.0, -ca * sx)            # medial side
-                front = max(0.0, sa)
-                back = max(0.0, -sa)
-                # vastus medialis teardrop just above the knee (front-inner)
-                vm = 0.0065 * _g(f - 0.84, 0.10) * (med * front) ** 0.8 * 1.6
-                p.x += -sx * vm * 0.6; p.y += vm * 0.8
-                # rectus / vastus lateralis sweep
-                p.y += 0.0035 * _g(f - 0.62, 0.20) * front ** 2
-                p.x += sx * 0.003 * _g(f - 0.55, 0.22) * max(0.0, ca * sx) ** 2
-                # hamstring tendons framing the back of the knee
-                p.y -= 0.0030 * _g(f - 0.90, 0.07) * back ** 2 * (0.4 + _g(abs(p.x) - 0.024, 0.012))
-                return p
+    def _model_collar(self, root, P):
+        """Ribbed crew collar, standing a little off the neck."""
+        T = self._torso_surf()
+        acc, deep = P["accent"], P["shirt_deep"]
+        top = Vec3(0.0, -0.006, 0.0)
 
-            tp = _Prof([
-                (-0.10, 0.078, 0.081, 0.0, 0.003),
-                (-0.20, 0.076, 0.080, 0.0, 0.004),
-                (-0.28, 0.068, 0.071, 0.0, 0.003),
-                (-0.35, 0.057, 0.059, 0.0, 0.002),
-                (-0.405, 0.049, 0.051, 0.0, 0.000),
-                (-0.432, 0.045, 0.047, 0.0, -0.002),
-            ], deform=thigh_def)
-            self._put(tp.surf().mesh(lambda u, v: (TAU * u, _lerp(-0.432, -0.12, v)), 24, 11, skin, "thigh", wrap=True),
-                      th, "skin")
-            # patella rides with the thigh end, knee ball fills the joint
-            self._put(_ell(0.020, 0.010, 0.025, 10, 6, skin, "patella"), th, "skin", pos=Vec3(0, 0.041, -THIGH + 0.014))
-            self._put(_ell(0.046, 0.049, 0.048, 14, 8, skin, "kneeball"), kn, "skin", pos=Vec3(0, -0.002, 0.0))
+        def fn(a, t):
+            z0 = self._neckline(a) - 0.004
+            pb = T(a, z0)
+            d = Vec3(math.cos(a) * 0.0600, math.sin(a) * 0.0585, 0.0) + top
+            k = _sst(0.0, 1.0, t ** 0.8)
+            k *= 0.70
+            q = Vec3(pb.x + (d.x - pb.x) * k, pb.y + (d.y - pb.y) * k, z0 + 0.0130 * t)
+            o = Vec3(q.x, q.y - top.y, 0.0); o.normalize()
+            return q + o * (0.0026 + 0.0020 * math.sin(math.pi * t))
 
-            def shin_def(p, a, z, sx=sx):
-                f = -z / SHIN
-                sa, ca = math.sin(a), math.cos(a)
-                back = max(0.0, -sa)
-                med = max(0.0, -ca * sx)
-                lat = max(0.0, ca * sx)
-                # gastrocnemius: medial head larger / lower than lateral head
-                gm = 0.0075 * _g(f - 0.30, 0.13) * back ** 1.3 * (0.55 + 0.6 * med)
-                gl = 0.0055 * _g(f - 0.24, 0.11) * back ** 1.3 * (0.4 + 0.6 * lat)
-                p.y -= gm + gl
-                p.x += -sx * 0.0035 * _g(f - 0.30, 0.14) * med * back
-                # tibial crest
-                p.y += 0.0022 * _g(f - 0.45, 0.30) * max(0.0, sa) ** 6
-                return p
+        S = _PSurf(fn, lambda s, t, p: Vec3(p.x, p.y - top.y, 0.0), 1e-4, 1e-4)
+        at = root.attachNewNode("spine_space")
+        at.setZ(-0.22)
+        rib = lambda a, t, p, u, v: _col(acc, 0.93 + 0.07 * math.cos(a * 60.0))
+        self._put(S.mesh(lambda u, v: (TAU * u, v), 44, 4, rib, "collar", wrap=True), at, "jersey")
+        self._put(S.lip(lambda u: TAU * u, 1.0, +1, 0.0022, 0.0, 44, acc, deep, "collar_roll", inner=0.9), at, "jersey")
+        # lining from the collar down to the neck, so nobody looks into an empty shirt
+        rows = [[fn(TAU * i / 32, 0.9) * (1 - f) + (Vec3(math.cos(TAU * i / 32) * 0.050, math.sin(TAU * i / 32) * 0.050, 0.462)
+                                                    + top) * f for i in range(32)] for f in (0.0, 0.5, 1.0)]
+        self._put(_grid_np(rows, [[Vec3(0, 0, 1)] * 32] * 3, [[_col(deep, k)] * 32 for k in (0.9, 0.6, 0.4)], True, "lining"),
+                  at, "jersey")
+        self._put(S.mesh(lambda u, v: (TAU * u, _lerp(0.0, 0.14, v)), 44, 1, deep, "collar_base", off=0.0012, wrap=True),
+                  at, "jersey")
 
-            sp = _Prof([
-                (0.015, 0.046, 0.048, 0.0, 0.000),
-                (-0.040, 0.049, 0.051, 0.0, -0.004),
-                (-0.100, 0.052, 0.056, 0.0, -0.009),
-                (-0.160, 0.050, 0.054, 0.0, -0.009),
-                (-0.240, 0.041, 0.044, 0.0, -0.006),
-                (-0.320, 0.034, 0.036, 0.0, -0.003),
-                (-0.400, 0.031, 0.033, 0.0, 0.000),
-                (-0.455, 0.032, 0.035, 0.0, 0.002),
-            ], deform=shin_def)
-            ss = sp.surf()
-            sock_top = -SHIN + 0.150
-            self._put(ss.mesh(lambda u, v: (TAU * u, _lerp(sock_top - 0.02, 0.015, v)), 24, 11, skin, "shin", wrap=True),
-                      kn, "skin")
+    # ------------------------------------------------------------ arms, legs, neck, hands, shoes
+    def _build_limbs(self, P):
+        B = self._bend
+        shirt, acc = P["shirt"], P["accent"]
+        band2 = shirt if _cdist(shirt, acc) > 0.25 else P["shirt_dark"]
+        self._soft("neck", self.neck, "skin", [B["head"].half, B["head"].full], self._model_neck).setShaderInput("u_shadow_on", 0.0)
+        for side, sx in (("R", 1), ("L", -1)):
+            sh, el, wr, th, kn, ft = (d[side] for d in (self.sh, self.el, self.wr, self.thigh, self.shin, self.foot))
+            be, bw, bk, bf = (B[k + side] for k in ("el", "wr", "knee", "foot"))
+            self._soft("upperarm" + side, sh, "skin", [be.half], lambda s: self._model_arm(s, sx, True))
+            self._soft("forearm" + side, el, "skin", [be.back, bw.half, bw.full], lambda s: self._model_arm(s, sx, False))
+            self._soft("thigh" + side, th, "skin", [bk.half], lambda s: self._model_leg(s, sx, "thigh"))
+            self._soft("shin" + side, kn, "skin", [bk.back], lambda s: self._model_leg(s, sx, "shin"))
+            self._soft(("sock" + side, shirt, P["acc2"]), kn, "sock", [bf.half, bf.full],
+                       lambda s: self._model_leg(s, sx, "sock", P))
+            self._rigid(("wristband" + side, acc, band2), el, lambda r: self._model_wristband(r, sx, acc, band2))
+            self._rigid("hand" + side, wr, lambda r: (self._grip_hand if side == "R" else self._relaxed_hand)(r))
+            self._rigid(("shoe" + side, shirt, P["acc2"]), ft, lambda r: self._build_shoe(r, P, sx))
 
-            # crew sock with ribbed cuff, two stripes and a rolled top
-            def sock_off(a, z):
-                ank = _g(z + SHIN - 0.004, 0.012) * _g(math.cos(a) - math.copysign(1.0, math.cos(a)), 0.5)
-                return 0.0032 + 0.0014 * _sst(sock_top - 0.034, sock_top - 0.028, z) + 0.0035 * ank
+    @staticmethod
+    def _flesh(raw, extra=None):
+        """Skin tint: hollows between the muscles darker and warmer, swellings lighter."""
+        def col(a, z, p, u, v):
+            q = raw(a, z)
+            ax = raw.axis(z)
+            d = Vec3(p - ax).length() - Vec3(q - ax).length()
+            k = 1.0 + (9.0 if d > 0 else 22.0) * max(d, -0.006)
+            c = _mulc(NEUTRAL, (k, k * (1.0 if d > 0 else 0.985), k * (1.0 if d > 0 else 0.97)))
+            return extra(c, a, z) if extra else c
+        return col
 
-            sk = sp.surf(off=sock_off)
+    def _arm_prof(self, sx):
+        secs = [(-0.040, 0.047, 0.049), (-0.100, 0.0485, 0.051), (-0.160, 0.0470, 0.0505, 0.0, 0.002),
+                (-0.215, 0.0420, 0.0445, 0.0, 0.001), (-0.262, 0.0375, 0.0385), (-0.290, 0.0370, 0.0375),
+                (-0.320, 0.0395, 0.0390, sx * 0.001), (-0.355, 0.0420, 0.0395, sx * 0.002, 0.001),
+                (-0.400, 0.0390, 0.0360, sx * 0.001), (-0.455, 0.0325, 0.0295), (-0.500, 0.0275, 0.0240)]
+        # the free hand hangs thumb forward: its wrist is wide front to back
+        secs += ([(-0.540, 0.0262, 0.0215), (-0.570, 0.0240, 0.0190)] if sx > 0 else
+                 [(-0.540, 0.0225, 0.0255), (-0.570, 0.0165, 0.0250)])
 
-            def sock_col(a, z, p, u, v):
-                rib = 1.0 - 0.035 * (0.5 + 0.5 * math.cos(a * 24.0)) * _sst(sock_top - 0.036, sock_top - 0.030, z)
-                return _col(SOCK, rib * (0.96 + 0.04 * _sst(-SHIN - 0.02, sock_top, z)))
+        def adef(p, a, z):
+            sa, ca = math.sin(a), math.cos(a) * sx                    # ca: +1 outer side
+            f, b, o, m = max(0.0, sa), max(0.0, -sa), max(0.0, ca), max(0.0, -ca)
+            d = 0.0070 * _g(z + 0.165, 0.050) * f ** 1.6                                   # biceps
+            d += 0.0055 * _g(z + 0.125, 0.050) * b ** 1.4 * (0.6 + 0.6 * o)                # triceps, long / lateral head
+            d -= 0.0032 * _g(z + 0.150, 0.060) * (_g(sa - 0.10, 0.22) * o + _g(sa + 0.05, 0.22) * m)     # groove between
+            d += 0.0050 * _g(z + 0.292, 0.016) * b ** 4                                    # elbow point
+            d -= 0.0026 * _g(z + 0.300, 0.020) * (_g(sa + 0.55, 0.16))
+            d += 0.0062 * _g(z + 0.335, 0.042) * o * _sst(-0.5, 0.6, sa)                   # brachioradialis
+            d += 0.0040 * _g(z + 0.350, 0.042) * m ** 1.4                                  # flexors
+            d -= 0.0028 * _g(z + 0.345, 0.050) * f ** 6
+            d -= 0.0022 * _g(z + 0.390, 0.060) * b ** 6
+            d -= 0.010 * _sst(-0.165, -0.115, z)                                           # stays inside the sleeve
+            p.x += math.cos(a) * d; p.y += sa * d
+            return p
+        return _Prof(secs, deform=adef), _Prof(secs)
 
-            self._put(sk.mesh(lambda u, v: (TAU * u, _lerp(-SHIN - 0.03, sock_top, v)), 24, 8, sock_col, "sock", wrap=True),
-                      kn, "sock")
-            self._put(sk.lip(lambda u: TAU * u, sock_top, +1, 0.0024, 0.0, 24, _col(SOCK, 0.97), _col(SOCK, 0.8), "sockroll"),
-                      kn, "sock")
-            for zc, hgt, c in ((sock_top - 0.013, 0.006, P["shirt"]), (sock_top - 0.023, 0.004, P["acc2"])):
-                self._put(sk.mesh(lambda u, v, zc=zc, hgt=hgt: (TAU * u, zc + hgt * (v - 0.5)), 24, 1, c, "sockstripe",
-                                  off=0.0008, wrap=True), kn, "sock")
-            self._build_shoe(ft, P, sx)
+    def _model_arm(self, soft, sx, upper):
+        prof, raw = self._arm_prof(sx)
+
+        def extra(c, a, z):
+            k = 1.0 - 0.34 * _sst(-0.215, -0.135, z)                                       # shade of the sleeve
+            red = 0.5 * _g(z + 0.292, 0.022) * max(0.0, -math.sin(a)) ** 2
+            return _mulc(c, (k, k * (1.0 - 0.12 * red), k * (1.0 - 0.14 * red)))
+
+        col = self._flesh(raw, extra)
+        S = prof.surf()
+        if upper:
+            S.mesh(lambda u, v: (TAU * u, _lerp(-UPPER, -0.050, v)), 22, 12, col, "upper", wrap=True, soft=soft,
+                   w=lambda a, z: _span(-UPPER - z, 0.055, 1.0)[:2])
+            return
+
+        def w(a, z):
+            i, h, f = _span(-UPPER - z, 1.0, 0.055)
+            j, hw, fw = _span(-UPPER - FORE - z, 0.028, 0.026)
+            return (f, h, 0, 0) if z > -0.45 else (j, 0, hw, fw)
+        S.mesh(lambda u, v: (TAU * u, _lerp(-0.570, -UPPER, v)), 22, 17, col, "fore", wrap=True, soft=soft, w=w,
+               shift=Vec3(0, 0, UPPER))
+
+    def _leg_prof(self, sx):
+        """Whole leg in thigh space, where the front of the body is -Y (see _Bend.turned)."""
+        secs = [(-0.080, 0.080, 0.086, 0.0, -0.002), (-0.180, 0.0780, 0.0840, 0.0, -0.005),
+                (-0.260, 0.0700, 0.0755, 0.0, -0.005), (-0.330, 0.0590, 0.0630, 0.0, -0.003),
+                (-0.385, 0.0500, 0.0535, 0.0, -0.002), (-0.425, 0.0465, 0.0500, 0.0, 0.000),
+                (-0.465, 0.0450, 0.0475, 0.0, 0.002), (-0.500, 0.0465, 0.0495, 0.0, 0.006),
+                (-0.550, 0.0510, 0.0545, 0.0, 0.011), (-0.600, 0.0490, 0.0525, 0.0, 0.011),
+                (-0.660, 0.0415, 0.0440, 0.0, 0.008), (-0.720, 0.0345, 0.0370, 0.0, 0.004),
+                (-0.785, 0.0305, 0.0340, 0.0, 0.001), (-0.840, 0.0310, 0.0370, 0.0, -0.002),
+                (-0.880, 0.0320, 0.0420, 0.0, -0.006)]
+
+        def ldef(p, a, z):
+            sa, ca = -math.sin(a), -math.cos(a) * sx
+            f, b, o, m = max(0.0, sa), max(0.0, -sa), max(0.0, ca), max(0.0, -ca)
+            d = 0.0100 * _g(z + 0.362, 0.034) * (m * f) ** 0.8 * 1.5                       # vastus medialis
+            d += 0.0060 * _g(z + 0.325, 0.050) * (o * f) ** 0.8 * 1.5                      # vastus lateralis
+            d += 0.0045 * _g(z + 0.250, 0.080) * f ** 2                                    # rectus
+            d -= 0.0035 * _g(z + 0.260, 0.110) * _g(sa, 0.25)                              # quad / hamstring groove
+            d += 0.0045 * _g(z + 0.230, 0.080) * b ** 1.5
+            d += 0.0065 * _g(z + 0.418, 0.020) * f ** 4                                    # kneecap
+            d -= 0.0048 * _g(z + 0.420, 0.024) * _g(sa - 0.62, 0.17)                       # dimples beside it
+            d += 0.0045 * _g(z + 0.468, 0.013) * f ** 8                                    # tibial tuberosity
+            d -= 0.0055 * _g(z + 0.430, 0.032) * b ** 6                                    # hollow of the knee
+            d += 0.0030 * _g(z + 0.415, 0.040) * b * _g(abs(ca) - 0.62, 0.20)              # hamstring tendons
+            d += 0.0100 * _g(z + 0.552, 0.048) * b ** 1.2 * (0.45 + 0.75 * m)              # calf, inner head lower
+            d += 0.0080 * _g(z + 0.532, 0.042) * b ** 1.2 * (0.35 + 0.75 * o)
+            d -= 0.0030 * _g(z + 0.555, 0.045) * b ** 8
+            d -= 0.0035 * _g(z + 0.625, 0.022) * b ** 1.5                                  # step into the Achilles tendon
+            d += 0.0028 * _g(z + 0.580, 0.110) * f ** 7                                    # shin edge
+            d -= 0.0022 * _g(z + 0.570, 0.090) * _g(sa - 0.55, 0.20) * m
+            d += 0.0025 * _g(z + 0.830, 0.012) * _g(sa, 0.40)                              # ankle bones
+            d -= 0.014 * _sst(-0.262, -0.205, z)                                           # stays inside the shorts
+            p.x += math.cos(a) * d; p.y += math.sin(a) * d
+            return p
+        return _Prof(secs, deform=ldef), _Prof(secs)
+
+    def _model_leg(self, soft, sx, part, P=None):
+        prof, raw = self._leg_prof(sx)
+        sock = -THIGH - SHIN + 0.165                                   # top of the sock
+        if part == "sock":
+            def off(a, z):
+                return 0.0030 + 0.0016 * _sst(sock - 0.036, sock - 0.030, z) + 0.0010 * math.sin(z * 260.0) * _g(z + 0.79, 0.03)
+
+            def col(a, z, p, u, v):
+                c = SOCK
+                for z0, h, cc in ((sock - 0.013, 0.0045, P["shirt"]), (sock - 0.024, 0.0025, P["acc2"])):
+                    if abs(z - z0) < h:
+                        c = cc
+                k = 0.97 - 0.05 * (0.5 + 0.5 * math.cos(a * 22.0)) - 0.16 * _g(z + 0.835, 0.02)
+                return _col(c, k)
+            S = prof.surf(off=off)
+            zs = [-0.875, -0.858, -0.842, -0.826, -0.810, -0.790, -0.770, -0.745, sock - 0.036, sock - 0.031, sock - 0.0266,
+                  sock - 0.0264, sock - 0.0216, sock - 0.0214, sock - 0.0176, sock - 0.0174, sock - 0.0086, sock - 0.0084, sock]
+            kw = dict(soft=soft, shift=Vec3(0, 0, THIGH), w=lambda a, z: _span(-THIGH - SHIN - z, 0.030, 0.030))
+            S.mesh(lambda u, v: (TAU * u, zs[int(round(v * (len(zs) - 1)))]), 22, len(zs) - 1, col, "sock", wrap=True, **kw)
+            S.lip(lambda u: TAU * u, sock, +1, 0.0022, 0.0, 22, _col(SOCK, 0.97), _col(SOCK, 0.7), "roll", **kw)
+            return
+
+        def extra(c, a, z):
+            k = 1.0 - 0.42 * _sst(-0.300, -0.225, z) - 0.10 * _g(z - sock, 0.012)
+            red = _g(z + 0.425, 0.035) * max(0.0, -math.sin(a)) ** 2
+            return _mulc(c, (k * (1.0 - 0.02 * red), k * (1.0 - 0.09 * red), k * (1.0 - 0.10 * red)))
+
+        col = self._flesh(raw, extra)
+        S = prof.surf()
+        if part == "thigh":
+            S.mesh(lambda u, v: (TAU * u, _lerp(-THIGH, -0.130, v)), 26, 15, col, "thigh", wrap=True, soft=soft,
+                   w=lambda a, z: _span(-THIGH - z, 0.075, 1.0)[:2])
+        else:
+            S.mesh(lambda u, v: (TAU * u, _lerp(sock - 0.012, -THIGH, v)), 26, 14, col, "shin", wrap=True, soft=soft,
+                   w=lambda a, z: _span(-THIGH - z, 1.0, 0.070)[:0:-1], shift=Vec3(0, 0, THIGH))
+
+    def _model_neck(self, soft):
+        secs = [(-0.045, 0.072, 0.060, 0.0, -0.008), (-0.012, 0.0580, 0.0535, 0.0, -0.008),
+                (0.020, 0.0470, 0.0470, 0.0, -0.009), (0.055, 0.0425, 0.0440, 0.0, -0.011),
+                (0.100, 0.0415, 0.0430, 0.0, -0.013), (0.150, 0.0395, 0.0420, 0.0, -0.014)]
+        prof = _Prof(secs)
+
+        def col(a, z, p, u, v):                                        # drawn shadow of the chin, soft edge
+            f = max(0.0, math.sin(a))
+            k = 1.0 - 0.24 * _sst(0.012, 0.044, z + 0.024 * f) * (0.35 + 0.65 * f) - 0.12 * _sst(0.010, -0.03, z)
+            return _mulc(NEUTRAL, (k, k * (0.80 + 0.20 * k), k * (0.80 + 0.20 * k)))
+        prof.surf().mesh(lambda u, v: (TAU * u, _lerp(-0.045, 0.150, v)), 26, 13, col, "neck",
+                         wrap=True, soft=soft, w=lambda a, z: _span(z - 0.065, 0.075, 0.080))
+
+    def _model_wristband(self, root, sx, acc, stripe):
+        prof = self._arm_prof(sx)[0]
+        S = prof.surf(off=lambda a, z: 0.0062)
+        at = root.attachNewNode("arm_space")
+        at.setZ(UPPER)
+        z0, z1 = -UPPER - FORE + 0.016, -UPPER - FORE + 0.066
+        zs = [z0, z0 + 0.012, z0 + 0.019, z0 + 0.0192, z0 + 0.031, z0 + 0.0312, z0 + 0.040, z1]
+
+        def col(a, z, p, u, v):
+            c = stripe if z0 + 0.0191 < z < z0 + 0.0311 else acc
+            return _col(c, 0.97 - 0.10 * abs(2.0 * (z - z0) / (z1 - z0) - 1.0) ** 3 + 0.02 * math.sin(a * 31.0))
+        self._put(S.mesh(lambda u, v: (TAU * u, zs[int(round(v * 7))]), 22, 7, col, "band", wrap=True), at, "terry")
+        for z, d in ((z1, 1), (z0, -1)):
+            self._put(S.lip(lambda u: TAU * u, z, d, 0.0031, 0.0, 22, _col(acc, 0.92), _col(acc, 0.6), "roll", inner=0.004),
+                      at, "terry")
 
     # ------------------------------------------------------------ court shoe
     def _build_shoe(self, ft, P, sx):
-        TAU = 2.0 * math.pi
         white = (0.965, 0.965, 0.975, 1.0)
         mid_w = (0.94, 0.945, 0.95, 1.0)
         gum = GUM_SOLE
@@ -398,673 +863,77 @@ class PlayerBody:
             self._put(_tube([pR0 + nR0 * 0.0022, pm + nm * 0.0055, pL1 + nL1 * 0.0022], [0.0021] * 3, 4, lace_c, "lace",
                             cap=False), ft, "shoe")
 
-    # ------------------------------------------------------------ torso / jersey
-    def _build_torso(self, P, number):
-        TAU = 2.0 * math.pi
-        shirt, dark, deep, acc = P["shirt"], P["shirt_dark"], P["shirt_deep"], P["accent"]
+    # hands: the palm starts inside the wristband, fingers are tubes with knuckles and a shaded root
+    @staticmethod
+    def _finger_tone(f):
+        k = 0.74 + 0.26 * _sst(0.0, 0.30, f) + 0.03 * _g(f - 0.55, 0.08)
+        return _mulc(NEUTRAL, (k, k * (0.97 - 0.03 * _sst(0.7, 1.0, f)), k * (0.95 - 0.04 * _sst(0.7, 1.0, f))))
 
-        def tdef(p, a, z):
-            sa, ca = math.sin(a), math.cos(a)
-            front, back = max(0.0, sa), max(0.0, -sa)
-            ax = abs(p.x)
-            # pectorals (crisper lower edge) + sternum valley
-            pz = z - 0.352
-            pec = math.exp(-(pz / (0.036 if pz < 0 else 0.065)) ** 2) * _g(ax - 0.062, 0.060)
-            p.y += 0.0052 * pec * front ** 1.2
-            p.y -= 0.0022 * _g(p.x, 0.016) * _g(z - 0.33, 0.07) * front ** 3
-            # flat stomach, slight lower-back curve
-            p.y -= 0.0025 * _g(z - 0.10, 0.08) * front ** 2
-            p.y += 0.0045 * _g(z - 0.11, 0.09) * back ** 2
-            # scapulae + spine groove
-            sc = _g(z - 0.370, 0.055) * _g(ax - 0.078, 0.040)
-            p.y -= 0.0080 * sc * back ** 1.2
-            p.y += 0.0030 * _g(p.x, 0.014) * _g(z - 0.28, 0.16) * back ** 4
-            # lat flare
-            p.x += math.copysign(0.0050, p.x) * _g(z - 0.30, 0.06) * (1.0 - abs(sa)) ** 1.5
-            # deltoid / shoulder mass around the shoulder joints (keeps the sleeve cap inside)
-            side = abs(ca) ** 2.5
-            dl = _g(z - 0.415, 0.042) * side
-            p.x += math.copysign(0.016, p.x) * dl
-            p.y += 0.012 * dl * math.copysign(min(1.0, abs(sa) * 3.0), sa) * (0.8 if sa > 0 else 1.0)
+    def _palm(self, root, secs, z0, z1, back, tendons=1.0):
+        """Palm surface; `back` = +1 / -1: side (in y) of the back of the hand, where the tendons run."""
+        def pdef(p, a, z):
+            b = max(0.0, math.sin(a) * back)
+            for x in (-0.0195, -0.0065, 0.0065, 0.0190):
+                p.y += tendons * back * 0.0016 * _g(p.x - x * (0.55 + 0.45 * _sst(-0.02, -0.08, z)), 0.0032) * b * _sst(-0.015, -0.06, z)
+                p.y += tendons * back * 0.0026 * _g(p.x - x, 0.0052) * _g(z - z0 - 0.022, 0.0080) * b                   # knuckles
             return p
 
-        T = _Prof([
-            (-0.105, 0.181, 0.134, 0.0, -0.003, 2.15),
-            (-0.060, 0.172, 0.125, 0.0, -0.004, 2.15),
-            (0.000, 0.160, 0.113, 0.0, -0.002, 2.15),
-            (0.070, 0.149, 0.104, 0.0, 0.000, 2.15),
-            (0.150, 0.150, 0.104, 0.0, 0.003, 2.2),
-            (0.230, 0.162, 0.110, 0.0, 0.006, 2.25),
-            (0.300, 0.176, 0.115, 0.0, 0.008, 2.3),
-            (0.360, 0.182, 0.116, 0.0, 0.007, 2.35),
-            (0.405, 0.175, 0.110, 0.0, 0.003, 2.4),
-            (0.440, 0.150, 0.095, 0.0, -0.002, 2.4),
-            (0.465, 0.110, 0.078, 0.0, -0.004, 2.3),
-            (0.482, 0.075, 0.065, 0.0, -0.004, 2.1),
-            (0.497, 0.063, 0.059, 0.0, -0.004, 2.0),
-        ], deform=tdef)
-        ab = T.surf(off=lambda a, z: -0.0025 * _sst(0.17, 0.215, z))
-        ch = T.surf(off=lambda a, z: -0.0040 * (1.0 - _sst(0.17, 0.215, z)))
+        def tone(a, z, p, u, v):
+            b = max(0.0, math.sin(a) * back)
+            k = 0.97 - 0.16 * (1.0 - b) * _g(z - z0 - 0.012, 0.018) - 0.10 * _g(z - z1, 0.012)
+            r = _g(z - z0 - 0.022, 0.012) * b
+            return _mulc(NEUTRAL, (k, k * (1.0 - 0.05 * r), k * (1.0 - 0.06 * r)))
+        self._put(_Prof(secs, deform=pdef).surf().mesh(lambda u, v: (TAU * u, _lerp(z0, z1, v)), 28, 14, tone, "palm", wrap=True),
+                  root, "skin")
 
-        def jcol(a, z, p, u, v):
-            k = 0.98 + 0.06 * _sst(-0.10, 0.40, z)
-            d = (p.x * 0.80 + p.z * 0.60) / 0.11
-            k *= 1.0 + 0.030 * math.sin(d * TAU) * _sst(0.42, 0.25, z)
-            return _col(shirt, k)
-
-        g_sp = self._geo(self.spine, "jersey")
-        g_ch = self._geo(self.chest, "jersey").attachNewNode("spine_space")
-        g_ch.setZ(-0.22)
-
-        def put_sp(np):
-            np.reparentTo(g_sp)
-
-        def put_ch(np):
-            np.reparentTo(g_ch)
-
-        put_sp(ab.mesh(lambda u, v: (TAU * u, _lerp(-0.105, 0.215, v)), 44, 18, jcol, "abdomen", wrap=True))
-        put_ch(ch.mesh(lambda u, v: (TAU * u, _lerp(0.170, 0.497, v)), 44, 20, jcol, "chest", wrap=True))
-        # hem band + rolled hem
-        put_sp(ab.mesh(lambda u, v: (TAU * u, _lerp(-0.105, -0.093, v)), 48, 1, dark, "hemband", off=0.0010, wrap=True))
-        put_sp(ab.lip(lambda u: TAU * u, -0.105, -1, 0.0026, 0.0010, 48, dark, deep, "hem"))
-        put_sp(ab.mesh(lambda u, v: (TAU * u, _lerp(-0.091, -0.085, v)), 48, 1, acc, "hemline", off=0.0016, wrap=True))
-
-        hw = _curve1([(-0.105, 0.19), (0.05, 0.150), (0.20, 0.168), (0.30, 0.215), (0.36, 0.255)])
-
-        def ragw(z):
-            return 1.22 * max(0.0, min(1.0, (z - 0.345) / 0.150)) ** 0.72
-
-        for sd in (1, -1):
-            a0 = 0.0 if sd > 0 else math.pi
-            # accent side panels (armpit -> hem), split across the two torso pieces
-            put_sp(ab.mesh(lambda u, v, a0=a0: (a0 + (2 * u - 1) * hw(_lerp(-0.093, 0.215, v)), _lerp(-0.093, 0.215, v)),
-                           6, 14, acc, "sidepanel", off=0.0014))
-            put_ch(ch.mesh(lambda u, v, a0=a0: (a0 + (2 * u - 1) * hw(_lerp(0.17, 0.365, v)), _lerp(0.17, 0.365, v)),
-                           6, 9, acc, "sidepanel", off=0.0014))
-            # thin dark keyline along the panel edges
-            for e in (-1, 1):
-                put_sp(ab.mesh(lambda u, v, a0=a0, e=e: (a0 + e * (hw(_lerp(-0.093, 0.215, v)) + 0.022 * u), _lerp(-0.093, 0.215, v)),
-                               1, 14, deep, "panelkey", off=0.0014))
-                put_ch(ch.mesh(lambda u, v, a0=a0, e=e: (a0 + e * (hw(_lerp(0.17, 0.352, v)) + 0.022 * u), _lerp(0.17, 0.352, v)),
-                               1, 9, deep, "panelkey", off=0.0014))
-            # raglan shoulder yoke in the deep colour + accent seam piping
-            put_ch(ch.mesh(lambda u, v, a0=a0: (a0 + (2 * u - 1) * ragw(_lerp(0.345, 0.497, v)), _lerp(0.345, 0.497, v)),
-                           12, 10, dark, "yoke", off=0.0019))
-            for e in (-1, 1):
-                put_ch(ch.mesh(lambda u, v, a0=a0, e=e: (a0 + e * (ragw(_lerp(0.352, 0.494, v)) + 0.042 * u), _lerp(0.352, 0.494, v)),
-                               1, 14, acc, "raglanpip", off=0.0024))
-
-        # small generic chevron emblem on the right chest
-        for k, (dz, wdt) in enumerate(((0.0, 0.010), (-0.014, 0.008))):
-            def chev(u, v, dz=dz, wdt=wdt):
-                a = math.pi / 2 - 0.46 + (u - 0.5) * 0.30
-                zc = 0.392 + dz - 0.040 * abs(2 * u - 1)
-                return a, zc + (v - 0.5) * wdt
-            put_ch(ch.mesh(chev, 8, 1, acc if k == 0 else dark, "emblem", off=0.0024))
-
-        # ---- crew collar with a short front notch (separate ring around the neck base)
-        def zb(a):
-            sa = math.sin(a)
-            return 0.474 - 0.010 * max(0.0, sa) ** 2 + 0.004 * max(0.0, -sa) ** 2
-
-        def col_h(a):
-            da = _wrap_pi(a - math.pi / 2)
-            return 0.0175 - 0.011 * _g(da, 0.11)
-
-        def collar_fn(a, t):
-            z0 = zb(a)
-            pb, nb = ch.pn(a, z0)
-            axis = T.axis(z0)
-            d = Vec3(pb.x - axis.x, pb.y - axis.y, 0.0); d.normalize()
-            r0 = Vec3(pb.x - axis.x, pb.y - axis.y, 0).length() + 0.0012
-            rt = 0.0595 + 0.002 * abs(math.cos(a))
-            z = z0 + col_h(a) * t
-            rr = _lerp(r0, rt, _sst(0.0, 1.0, t ** 0.8)) + 0.0025 * math.sin(math.pi * t)
-            return Vec3(axis.x + d.x * rr, axis.y + d.y * rr, z)
-
-        cs = _PSurf(collar_fn, lambda s, t, p: Vec3(p.x, p.y + 0.004, 0.0), 1e-4, 1e-4)
-        put_ch(cs.mesh(lambda u, v: (TAU * u, v), 40, 4, acc, "collar", wrap=True))
-        put_ch(cs.lip(lambda u: TAU * u, 1.0, +1, 0.0022, 0.0, 40, acc, deep, "collar_roll", inner=0.8))
-        put_ch(cs.mesh(lambda u, v: (TAU * u, _lerp(0.0, 0.16, v)), 40, 1, dark, "collar_base", off=0.0006, wrap=True))
-
-        # ---- numbers (TextNodes keep the names "num" / "chest_num")
-        pb, nb = ch.pn(-math.pi / 2, 0.30)
-        tn = TextNode("num"); tn.setText(number); tn.setAlign(TextNode.ACenter)
-        tn.setTextColor(*P["num"])
-        self._num = self.chest.attachNewNode(tn)
-        self._num.setPos(0, pb.y - 0.0045, 0.022); self._num.setScale(0.180)
-        self._num.setLightOff(1); self._num.setShaderOff(1); self._num.setDepthOffset(2)
-        bold = self._num.attachNewNode(tn.generate()); bold.setX(0.028)
-
-        a_cn, z_cn = math.pi / 2 + 0.46, 0.378
-        cp, cn = ch.pn(a_cn, z_cn)
-        cn_h = math.degrees(math.atan2(cn.x, -cn.y))
-        tnf = TextNode("chest_num"); tnf.setText(number); tnf.setAlign(TextNode.ACenter)
-        tnf.setTextColor(*P["num"])
-        self._num_front = self.chest.attachNewNode(tnf)
-        self._num_front.setPos(cp.x + cn.x * 0.004, cp.y + cn.y * 0.004, z_cn - 0.22 - 0.020)
-        self._num_front.setHpr(cn_h, 0, 0)
-        self._num_front.setScale(0.052)
-        self._num_front.setLightOff(1); self._num_front.setShaderOff(1); self._num_front.setDepthOffset(2)
-        bold_f = self._num_front.attachNewNode(tnf.generate()); bold_f.setX(0.034)
-
-        # ---- neck (sits on the neck joint; never rotates relative to the chest)
-        skin = P["skin"]
-
-        def neck_def(p, a, z):
-            sa = math.sin(a)
-            p.y += 0.0035 * _g(z - 0.050, 0.010) * _g(p.x, 0.010) * max(0.0, sa) ** 4      # larynx
-            # sternocleidomastoid ridges
-            for s in (1, -1):
-                xc = s * _lerp(0.012, 0.034, _sst(0.08, -0.02, z))
-                w = _g(p.x - xc, 0.010) * max(0.0, sa) ** 2
-                p.y += 0.0022 * w * _sst(-0.02, 0.06, z)
-            return p
-
-        npf = _Prof([
-            (-0.040, 0.062, 0.058, 0.0, -0.006),
-            (-0.005, 0.056, 0.054, 0.0, -0.004),
-            (0.030, 0.051, 0.051, 0.0, -0.001),
-            (0.065, 0.049, 0.051, 0.0, 0.003),
-            (0.100, 0.047, 0.049, 0.0, 0.004),
-            (0.150, 0.043, 0.046, 0.0, 0.002),
-        ], deform=neck_def)
-
-        def neck_col(a, z, p, u, v):
-            ao = 1.0 - 0.16 * _sst(0.035, 0.085, z) * max(0.0, math.sin(a)) ** 0.7
-            ao *= 1.0 - 0.10 * _sst(0.0, -0.035, z)
-            return _col(skin, ao)
-
-        self._put(npf.surf().mesh(lambda u, v: (TAU * u, _lerp(-0.040, 0.150, v)), 28, 10, neck_col, "neck", wrap=True),
-                  self.neck, "skin")
-
-    # ------------------------------------------------------------ arms & hands
-    def _build_arms(self, P):
-        TAU = 2.0 * math.pi
-        skin, dark, deep, acc, shirt = P["skin"], P["shirt_dark"], P["shirt_deep"], P["accent"], P["shirt"]
-        wb_stripe = shirt if _cdist(shirt, acc) > 0.25 else dark
-        for side, sx in (("R", 1), ("L", -1)):
-            s, e, w = self.sh[side], self.el[side], self.wr[side]
-            slp = _Prof([
-                (0.036, 0.0004, 0.0004, sx * 0.010, 0.0),
-                (0.031, 0.028, 0.029, sx * 0.009, 0.0),
-                (0.020, 0.044, 0.046, sx * 0.007, 0.0),
-                (0.004, 0.055, 0.057, sx * 0.004, 0.0),
-                (-0.020, 0.062, 0.063, sx * 0.002, 0.0),
-                (-0.070, 0.062, 0.062, sx * 0.001, 0.0),
-                (-0.120, 0.0605, 0.0605, 0.0, 0.0),
-                (-0.150, 0.0595, 0.0595, 0.0, 0.0),
-            ])
-            ss = slp.surf()
-            self._put(ss.mesh(lambda u, v: (TAU * u, _lerp(-0.150, 0.036, v)), 24, 11, dark, "sleeve", wrap=True), s, "jersey")
-            self._put(ss.lip(lambda u: TAU * u, -0.150, -1, 0.0024, 0.0, 24, dark, deep, "sleevehem"), s, "jersey")
-            self._put(ss.mesh(lambda u, v: (TAU * u, _lerp(-0.138, -0.130, v)), 24, 1, acc, "cuffline", off=0.0011,
-                              wrap=True), s, "jersey")
-
-            def up_def(p, a, z):
-                f = -z / UPPER
-                sa = math.sin(a)
-                p.y += 0.0050 * _g(f - 0.58, 0.17) * max(0.0, sa) ** 2            # biceps
-                p.y -= 0.0042 * _g(f - 0.42, 0.20) * max(0.0, -sa) ** 2           # triceps
-                return p
-
-            upf = _Prof([
-                (-0.060, 0.047, 0.048), (-0.120, 0.049, 0.050, 0.0, 0.001), (-0.180, 0.046, 0.049, 0.0, 0.002),
-                (-0.240, 0.041, 0.043, 0.0, 0.001), (-0.285, 0.037, 0.038), (-0.305, 0.034, 0.035),
-            ], deform=up_def)
-            self._put(upf.surf().mesh(lambda u, v: (TAU * u, _lerp(-0.305, -0.070, v)), 20, 9, skin, "upperarm", wrap=True),
-                      s, "skin")
-            self._put(_ell(0.0365, 0.0365, 0.037, 14, 8, skin, "elbowball"), e, "skin")
-
-            def fo_def(p, a, z):
-                sa, ca = math.sin(a), math.cos(a)
-                p.y -= 0.0042 * _g(z + 0.004, 0.016) * max(0.0, -sa) ** 3          # olecranon
-                p.x += sx * 0.0030 * _g(z + 0.055, 0.035) * max(0.0, ca * sx) * max(0.0, sa + 0.3)   # brachioradialis
-                return p
-
-            fof = _Prof([
-                (0.020, 0.035, 0.035), (-0.020, 0.041, 0.040, 0.0, -0.001), (-0.060, 0.0435, 0.040, 0.0, 0.001),
-                (-0.110, 0.040, 0.036), (-0.170, 0.0335, 0.030), (-0.220, 0.0285, 0.0245), (-0.250, 0.0262, 0.0222),
-                (-0.266, 0.0180, 0.0150),
-            ], deform=fo_def)
-            fs = fof.surf()
-            self._put(fs.mesh(lambda u, v: (TAU * u, _lerp(-0.180, 0.020, v)), 20, 9, skin, "forearm", wrap=True), e, "skin")
-            # terry wristband with rolled edges and a centre stripe
-            wz0, wz1 = -FORE + 0.012, -FORE + 0.066
-            wbs = fof.surf(off=lambda a, z: 0.0065)
-            self._put(wbs.mesh(lambda u, v: (TAU * u, _lerp(wz0, wz1, v)), 24, 4, acc, "wristband", wrap=True), e, "terry")
-            self._put(wbs.lip(lambda u: TAU * u, wz1, +1, 0.0032, 0.0, 24, acc, _col(acc, 0.8), "wb_top", inner=0.004), e, "terry")
-            self._put(wbs.lip(lambda u: TAU * u, wz0, -1, 0.0032, 0.0, 24, acc, _col(acc, 0.8), "wb_bot", inner=0.004), e, "terry")
-            self._put(wbs.mesh(lambda u, v: (TAU * u, _lerp(-FORE + 0.034, -FORE + 0.044, v)), 24, 1, wb_stripe, "wb_stripe",
-                               off=0.0007, wrap=True), e, "terry")
-            # skin between band and hand
-            self._put(fs.mesh(lambda u, v: (TAU * u, _lerp(-0.266, wz0 + 0.004, v)), 20, 3, skin, "wrist", wrap=True), e, "skin")
-            if side == "R":
-                self._grip_hand(w, P)
-            else:
-                self._relaxed_hand(w, P)
-
-    def _grip_hand(self, w, P):
+    def _grip_hand(self, w):
         """Right hand closed around the racket handle (handle axis = wrist -Z, string normal = Y)."""
-        skin = P["skin"]
-        knuck = _col(skin, 0.97)
-        self._put(_ell(0.0235, 0.0215, 0.022, 12, 6, skin, "wristball"), w, "skin", pos=Vec3(0.0, -0.004, -0.004))
-        palm = _Prof([
-            (0.010, 0.0004, 0.0004, -0.002, -0.016, 2.0),
-            (-0.004, 0.024, 0.016, -0.002, -0.017, 2.3),
-            (-0.030, 0.029, 0.0185, -0.001, -0.017, 2.5),
-            (-0.070, 0.029, 0.0185, 0.000, -0.017, 2.5),
-            (-0.098, 0.025, 0.0165, 0.001, -0.016, 2.4),
-            (-0.116, 0.0004, 0.0004, 0.001, -0.014, 2.0),
-        ])
-        self._put(palm.surf().mesh(lambda u, v: (2 * math.pi * u, _lerp(-0.116, 0.010, v)), 18, 9, skin, "palm", wrap=True),
-                  w, "skin")
-        fingers = ((-0.099, 0.0084, 150.0), (-0.078, 0.0090, 165.0), (-0.057, 0.0086, 165.0), (-0.037, 0.0076, 158.0))
-        for zk, rk, end in fingers:
-            R = 0.0158 + rk * 0.92
+        self._palm(w, [
+            (-0.119, 0.0004, 0.0004, 0.002, -0.013, 2.0), (-0.114, 0.0170, 0.0090, 0.002, -0.0145, 2.3),
+            (-0.100, 0.0265, 0.0130, 0.002, -0.0165, 2.5), (-0.070, 0.0290, 0.0150, 0.001, -0.0175, 2.5),
+            (-0.040, 0.0272, 0.0165, -0.001, -0.0150, 2.4), (-0.015, 0.0245, 0.0185, -0.001, -0.0080, 2.2),
+            (0.004, 0.0222, 0.0185, 0.0, -0.0030, 2.0), (0.016, 0.0120, 0.0100, 0.0, 0.0, 2.0)], -0.119, 0.016, -1, 0.0)
+        # index finger highest on the handle and a little apart, like a trigger
+        for zk, rk, end, slant in ((-0.102, 0.0090, 146.0, -0.016), (-0.0795, 0.0096, 166.0, -0.005),
+                                   (-0.0590, 0.0093, 168.0, -0.002), (-0.0398, 0.0083, 158.0, 0.001)):
+            R = 0.0152 + rk * 0.92
             pts, rad = [], []
-            angs = [-62.0, -25.0, 15.0, 55.0, 95.0, 130.0, end]
-            for k, ang in enumerate(angs):
-                aa = math.radians(ang)
-                rr = R * (1.0 if ang < 120 else 0.97)
-                pts.append(Vec3(rr * math.cos(aa), rr * math.sin(aa), zk - 0.004 * (ang + 60.0) / 220.0))
-                rad.append(rk * _lerp(1.04, 0.80, k / (len(angs) - 1)))
-            self._put(_tube(pts, rad, 7, skin, "finger"), w, "skin")
-            # knuckle bump on the back of the hand
-            aa = math.radians(-58.0)
-            self._put(_ell(rk * 0.95, rk * 0.95, rk * 1.05, 8, 4, knuck, "knuckle"), w, "skin",
-                      pos=Vec3(R * 0.96 * math.cos(aa), R * 0.96 * math.sin(aa), zk))
-        thumb = [Vec3(-0.018, -0.020, -0.010), Vec3(-0.026, -0.007, -0.030), Vec3(-0.0255, 0.006, -0.050),
-                 Vec3(-0.0195, 0.0150, -0.066), Vec3(-0.0125, 0.0200, -0.076)]
-        self._put(_tube(thumb, [0.0125, 0.0115, 0.0100, 0.0090, 0.0082], 10, skin, "thumb"), w, "skin")
-        self._put(_ell(0.0150, 0.0130, 0.0230, 10, 6, skin, "thenar"), w, "skin", pos=Vec3(-0.015, -0.014, -0.026))
+            for k in range(10):
+                f = k / 9.0
+                aa = math.radians(_lerp(-84.0, end, f))
+                rr = R * (1.0 + 0.13 * _g(f - 0.12, 0.13) + 0.06 * _g(f - 0.50, 0.10))      # bent at the knuckles
+                pts.append(Vec3(rr * math.cos(aa), rr * math.sin(aa), zk + slant * _sst(0.0, 0.7, f)))
+                rad.append(rk * (_lerp(1.06, 0.80, f) + 0.09 * _g(f - 0.12, 0.07) + 0.07 * _g(f - 0.50, 0.06)))
+            self._put(_tube(pts, rad, 8, self._finger_tone, "finger"), w, "skin")
+        thumb = [Vec3(-0.014, -0.014, 0.000), Vec3(-0.0235, -0.010, -0.022), Vec3(-0.0265, 0.002, -0.043),
+                 Vec3(-0.0225, 0.0120, -0.060), Vec3(-0.0165, 0.0175, -0.073), Vec3(-0.0110, 0.0195, -0.083)]
+        self._put(_tube(thumb, [0.0130, 0.0135, 0.0108, 0.0103, 0.0092, 0.0078], 10, self._finger_tone, "thumb"), w, "skin")
 
-    def _relaxed_hand(self, w, P):
-        """Left hand: relaxed open hand, fingers grouped and softly curled, thumb separated."""
-        skin = P["skin"]
-        hand = w.attachNewNode("lhand")
-        hand.setH(LHAND_H)
-        w = hand
-        self._put(_ell(0.0235, 0.0185, 0.022, 12, 6, skin, "wristball"), w, "skin", pos=Vec3(0.0, 0.0, -0.002))
-        palm = _Prof([
-            (0.008, 0.0004, 0.0004, 0.0, 0.003, 2.0),
-            (-0.006, 0.027, 0.0135, 0.0, 0.003, 2.4),
-            (-0.040, 0.035, 0.0150, 0.001, 0.004, 2.6),
-            (-0.072, 0.038, 0.0135, 0.001, 0.005, 2.6),
-            (-0.088, 0.034, 0.0110, 0.001, 0.006, 2.4),
-            (-0.100, 0.0004, 0.0004, 0.001, 0.007, 2.0),
-        ])
-        self._put(palm.surf().mesh(lambda u, v: (2 * math.pi * u, _lerp(-0.100, 0.008, v)), 18, 9, skin, "palm", wrap=True),
-                  w, "skin")
-        for xk, ln, rk in ((0.025, 0.070, 0.0078), (0.0085, 0.080, 0.0082), (-0.008, 0.076, 0.0078), (-0.0235, 0.060, 0.0068)):
+    def _relaxed_hand(self, w):
+        """Left hand: relaxed open hand, fingers softly curled and slightly fanned, thumb apart."""
+        w = w.attachNewNode("lhand")
+        w.setH(LHAND_H)
+        self._palm(w, [
+            (-0.100, 0.0004, 0.0004, 0.001, 0.006, 2.0), (-0.096, 0.0270, 0.0065, 0.001, 0.006, 2.4),
+            (-0.084, 0.0350, 0.0100, 0.001, 0.005, 2.6), (-0.060, 0.0365, 0.0125, 0.001, 0.004, 2.6),
+            (-0.030, 0.0325, 0.0145, 0.001, 0.003, 2.4), (-0.006, 0.0268, 0.0158, 0.0, 0.001, 2.2),
+            (0.012, 0.0232, 0.0165, 0.0, 0.0, 2.0), (0.026, 0.0205, 0.0165, 0.0, 0.0, 2.0)], -0.100, 0.026, -1)
+        for xk, ln, rk, fan, cu in ((0.0255, 0.069, 0.0078, 0.20, 0.8), (0.0088, 0.079, 0.0081, 0.05, 1.0),
+                                    (-0.0080, 0.074, 0.0078, -0.08, 1.25), (-0.0240, 0.058, 0.0068, -0.24, 1.5)):
             pts, rad = [], []
-            for k in range(6):
-                f = k / 5.0
-                curl = f * f
-                pts.append(Vec3(xk * (1.0 + 0.08 * f), 0.006 + 0.020 * curl, -0.080 - ln * (f - 0.18 * curl * f)))
-                rad.append(rk * _lerp(1.0, 0.78, f))
-            self._put(_tube(pts, rad, 7, skin, "lfinger"), w, "skin")
-        thumb = [Vec3(0.022, 0.006, -0.016), Vec3(0.034, 0.015, -0.036), Vec3(0.036, 0.026, -0.055),
-                 Vec3(0.031, 0.034, -0.069)]
-        self._put(_tube(thumb, [0.0115, 0.0105, 0.0090, 0.0078], 10, skin, "thumb"), w, "skin")
-        self._put(_ell(0.0140, 0.0120, 0.0220, 10, 6, skin, "thenar"), w, "skin", pos=Vec3(0.019, 0.010, -0.030))
+            y, z = 0.005, -0.076
+            for k in range(8):
+                f = k / 7.0
+                pts.append(Vec3(xk + fan * ln * f, y, z))
+                rad.append(rk * (_lerp(1.0, 0.76, f) + 0.09 * _g(f - 0.42, 0.07) + 0.06 * _g(f - 0.72, 0.06)))
+                t = cu * (0.18 + 0.62 * f)                                                    # palm side is +y
+                y += math.sin(t) * ln / 6.2; z -= math.cos(t) * ln / 6.2
+            self._put(_tube(pts, rad, 8, self._finger_tone, "lfinger"), w, "skin")
+        thumb = [Vec3(0.012, 0.003, -0.004), Vec3(0.0255, 0.0090, -0.024), Vec3(0.0365, 0.0165, -0.044),
+                 Vec3(0.0400, 0.0235, -0.061), Vec3(0.0385, 0.0300, -0.077)]
+        self._put(_tube(thumb, [0.0125, 0.0135, 0.0105, 0.0095, 0.0078], 10, self._finger_tone, "thumb"), w, "skin")
 
-    # ------------------------------------------------------------ head, face & hair
-    def _build_head(self, P, headband):
-        skin, hair = P["skin"], P["hair"]
-        style = "crop" if headband else "swept"
-        H = self.head
-
-        def face(p):
-            x, y, z = p.x, p.y, p.z
-            fr = _sst(0.0, 0.05, y)
-            if fr <= 0.0:
-                return p
-            ax = abs(x)
-            dy = 0.0
-            # nose: bridge -> tip -> columella, alae
-            nh, ns = nose_c(z)
-            dy += nh * _g(x, ns)
-            dy += 0.0042 * _g(ax - 0.0125, 0.0055) * _g(z - 0.0875, 0.0060)
-            # brow ridge & glabella
-            dy += 0.0038 * _g(z - 0.137, 0.008) * _g(ax - 0.028, 0.026)
-            # eye sockets
-            dy -= 0.0090 * _g(ax - 0.0325, 0.0145) * _g(z - 0.1185, 0.0098)
-            # lips, mentolabial groove, chin
-            dy += 0.0046 * _g(z - 0.0630, 0.0042) * _g(x, 0.0165)
-            dy += 0.0052 * _g(z - 0.0530, 0.0044) * _g(x, 0.0145)
-            dy -= 0.0024 * _g(z - 0.0430, 0.0040) * _g(x, 0.0150)
-            dy += 0.0050 * _g(z - 0.0235, 0.0110) * _g(x, 0.0200)
-            # philtrum
-            dy += 0.0010 * _g(z - 0.0725, 0.0040) * _g(ax - 0.0042, 0.0022)
-            # cheekbones (outward) and hollow cheeks (inward)
-            rad = (0.0042 * _g(ax - 0.050, 0.014) * _g(z - 0.100, 0.012)
-                   - 0.0032 * _g(ax - 0.050, 0.013) * _g(z - 0.068, 0.012))
-            q = Vec3(p)
-            q.y += dy * fr
-            q.x += math.copysign(rad * fr * 0.8, x)
-            q.y += rad * fr * 0.6
-            return q
-
-        nose_cv = _Curve([(0.0790, 0.0, 0.0090), (0.0840, 0.0100, 0.0092), (0.0895, 0.0172, 0.0094),
-                          (0.0960, 0.0162, 0.0078), (0.1100, 0.0108, 0.0062), (0.1250, 0.0066, 0.0060),
-                          (0.1370, 0.0030, 0.0072), (0.1460, 0.0, 0.0080)])
-
-        def nose_c(z):
-            if z < 0.0790 or z > 0.1460:
-                return 0.0, 0.01
-            return nose_cv(z)
-
-        hd = _Head([
-            (0.000, 0.012, 0.012, 0.042, 2.0),
-            (0.008, 0.028, 0.026, 0.036, 2.0),
-            (0.020, 0.044, 0.046, 0.026, 2.1),
-            (0.038, 0.060, 0.068, 0.014, 2.15),
-            (0.060, 0.069, 0.085, 0.007, 2.15),
-            (0.085, 0.074, 0.094, 0.003, 2.15),
-            (0.112, 0.077, 0.098, -0.001, 2.1),
-            (0.142, 0.0785, 0.100, -0.005, 2.05),
-            (0.172, 0.0760, 0.097, -0.009, 2.0),
-            (0.198, 0.0670, 0.086, -0.011, 2.0),
-            (0.218, 0.0480, 0.062, -0.012, 2.0),
-            (0.229, 0.0200, 0.026, -0.012, 2.0),
-            (0.232, 0.0010, 0.0012, -0.012, 2.0),
-        ], face=face)
-        self._hd = hd
-        lip_c = _mulc(skin, (0.86, 0.62, 0.62))
-
-        def head_col(s, t, p, u, v):
-            x, y, z = p.x, p.y, p.z
-            ax = abs(x)
-            fr = _sst(0.0, 0.06, y)
-            c = skin
-            wl = _g(z - 0.0575, 0.0068) * _g(x, 0.0175) * fr
-            c = _mixc(c, lip_c, wl * 0.85)
-            k = 1.0
-            k *= 1.0 - 0.30 * _g(z - 0.0578, 0.0016) * _g(x, 0.0150) * fr                     # mouth line
-            k *= 1.0 - 0.12 * _g(ax - 0.0315, 0.0150) * _g(z - 0.1185, 0.0110) * fr           # socket AO
-            k *= 1.0 - 0.35 * _g(ax - 0.0085, 0.0040) * _g(z - 0.0815, 0.0028) * fr           # nostrils
-            k *= 1.0 - 0.14 * _sst(0.045, 0.0, z) * _sst(0.05, -0.01, y)                       # under jaw
-            c = _col(c, k)
-            blush = _g(ax - 0.046, 0.016) * _g(z - 0.084, 0.014) * fr
-            c = _mixc(c, _mulc(skin, (1.02, 0.88, 0.86)), blush * 0.25)
-            # subtle beard shadow on the jaw/chin
-            beard = _sst(0.072, 0.040, z) * _sst(-0.03, 0.02, y) * (1.0 - wl)
-            c = _mixc(c, _mulc(skin, (0.86, 0.84, 0.86)), beard * 0.22)
-            return c
-
-        def lon_map(u):
-            t = 2.0 * u - 1.0
-            return math.pi / 2 + math.pi * (0.36 * t + 0.64 * t * t * t)
-
-        def lat_map(v):
-            t = 2.0 * v - 1.0
-            s = 0.46 * t + 0.54 * t * t * t
-            c = -0.12
-            return c + s * (math.pi / 2 - c) if s > 0 else c + s * (math.pi / 2 + c)
-
-        hs = hd.surf()
-        self._put(hs.mesh(lambda u, v: (lon_map(u), lat_map(v)), 50, 38, head_col, "head", wrap=True), H, "skin")
-
-        # ---- eyes: eyeball + iris + pupil + catchlight, upper/lower lids with lash line, brows
-        sclera = (0.95, 0.94, 0.92, 1.0)
-        iris_c = (0.25, 0.16, 0.09, 1.0)
-        lid_c = _col(skin, 0.93)
-        lash = (0.07, 0.05, 0.05, 1.0)
-        for sx in (1, -1):
-            tgt = Vec3(sx * 0.0325, 0.12, 0.1185)
-            d = tgt - hd.C; d.normalize()
-            ps = hd.full(*_dir_to_ll(d))
-            ec = Vec3(sx * 0.0325, ps.y - 0.0068, 0.1185)
-            eye = H.attachNewNode("eye")
-            eye.setPos(ec); eye.setH(-sx * 8.0)
-            ER = 0.0124
-            self._put(_ell(ER, ER, ER, 12, 8, sclera, "eyeball"), eye, "eye")
-            # iris / pupil as shallow caps facing +Y (rotate the cap's +Z onto +Y)
-            self._put(_ell(0.0064, 0.0064, 0.0064, 12, 3, iris_c, "iris", zmin=0.6), eye, "eye",
-                      pos=Vec3(0, ER - 0.0064 * 0.6 - 0.0012, 0), hpr=Vec3(0, -90, 0))
-            self._put(_ell(0.0031, 0.0031, 0.0031, 8, 2, (0.02, 0.02, 0.025, 1.0), "pupil", zmin=0.6), eye, "eye",
-                      pos=Vec3(0, ER - 0.0031 * 0.6 - 0.0003, 0), hpr=Vec3(0, -90, 0))
-            self._put(_ell(0.0011, 0.0011, 0.0011, 6, 3, (1, 1, 1, 1), "glint"), eye, "eye",
-                      pos=Vec3(0.0022 * sx, ER + 0.0004, 0.0024))
-            # lids: spherical caps slightly larger than the eyeball
-            self._put(_ell(ER + 0.0011, ER + 0.0011, ER + 0.0011, 14, 4, lid_c, "lid_up", zmin=0.40), eye, "skin",
-                      hpr=Vec3(0, -4, -sx * 7))
-            self._put(_ell(ER + 0.0013, ER + 0.0013, ER + 0.0013, 14, 1, lash, "lash", zmin=0.37, zmax=0.44), eye, "hair",
-                      hpr=Vec3(0, -4, -sx * 7))
-            self._put(_ell(ER + 0.0009, ER + 0.0009, ER + 0.0009, 14, 2, _col(skin, 0.95), "lid_lo", zmin=-1.0, zmax=-0.56),
-                      eye, "skin", hpr=Vec3(0, 10, sx * 4))
-            # eyebrow: tapered strip conforming to the brow ridge
-            def brow_map(u, v, sx=sx):
-                lon = math.pi / 2 - sx * _lerp(0.13, 0.66, u)
-                arch = 0.026 * math.sin(math.pi * min(1.0, u * 1.2)) - 0.012 * u
-                lat = 0.200 + arch + (v - 0.5) * _lerp(0.050, 0.020, u)
-                return lon, lat
-            self._put(hs.mesh(brow_map, 8, 2, _col(hair, 0.9), "brow", off=0.0012), H, "hair")
-
-        # ---- ears: shell + helix rim + lobe + darker concha
-        for sx in (1, -1):
-            d = Vec3(sx * 1.0, -0.14, -0.08); d.normalize()
-            base = hd.base_dir(d)
-            ear = H.attachNewNode("ear")
-            ear.setPos(base.x - sx * 0.004, base.y - 0.004, 0.103)
-            ear.setHpr(sx * 14.0, -6.0, sx * 4.0)
-            self._put(_ell(0.0065, 0.0165, 0.0285, 12, 8, skin, "earshell"), ear, "skin", pos=Vec3(sx * 0.006, 0, 0))
-            self._put(_ell(0.0040, 0.0100, 0.0150, 10, 5, _col(skin, 0.78), "concha"), ear, "skin",
-                      pos=Vec3(sx * 0.0095, 0.0035, -0.004))
-            rim = []
-            for k in range(9):
-                ang = math.radians(_lerp(70.0, 300.0, k / 8))
-                rim.append(Vec3(sx * 0.0105, 0.0150 * math.cos(ang) - 0.001, 0.0270 * math.sin(ang) + 0.001))
-            self._put(_tube(rim, [0.0028, 0.0034, 0.0036, 0.0036, 0.0034, 0.0032, 0.0030, 0.0030, 0.0034], 6,
-                            _col(skin, 1.0), "helix", capn=1), ear, "skin")
-            self._put(_ell(0.0055, 0.0075, 0.0080, 8, 4, skin, "lobe"), ear, "skin", pos=Vec3(sx * 0.007, 0.002, -0.025))
-
-        self._build_hair(hd, hs, P, style, headband)
-
-    def _build_hair(self, hd, hs, P, style, headband):
-        H = self.head
-        hair, skin = P["hair"], P["skin"]
-        hair_hi = _mixc(hair, (0.62, 0.55, 0.50, 1.0), 0.16)
-        hair_lo = _col(hair, 0.72)
-        fade_col = _mixc(_mulc(skin, (0.70, 0.68, 0.68)), hair, 0.35)
-
-        if style == "crop":
-            hl = _curve1([(0.0, 0.640), (0.35, 0.625), (0.62, 0.560), (0.85, 0.420), (1.02, 0.150), (1.10, -0.090),
-                          (1.20, -0.060), (1.30, 0.240), (1.45, 0.350), (1.75, 0.335), (1.95, 0.180), (2.25, -0.200),
-                          (2.60, -0.470), (math.pi, -0.540)])
-        else:
-            hl = _curve1([(0.0, 0.600), (0.35, 0.590), (0.62, 0.530), (0.85, 0.400), (1.02, 0.150), (1.10, -0.020),
-                          (1.20, 0.000), (1.30, 0.250), (1.45, 0.360), (1.75, 0.340), (1.95, 0.190), (2.25, -0.150),
-                          (2.60, -0.400), (math.pi, -0.460)])
-
-        def hairline(lon):
-            return hl(abs(_wrap_pi(lon - math.pi / 2)))
-
-        part_lon = math.pi / 2 + 0.52
-
-        def thick(lon, lat):
-            th = abs(_wrap_pi(lon - math.pi / 2))
-            h0 = hairline(lon)
-            edge = _sst(h0, h0 + 0.09, lat)
-            if style == "crop":
-                fl = _lerp(0.60, 0.74, _sst(0.3, 1.4, th))             # fade (weight) line latitude
-                top = _sst(fl - 0.05, fl + 0.10, lat)
-                fade = _sst(h0, fl, lat)
-                T = _lerp(_lerp(0.0010, 0.0032, fade), 0.0150, top)
-                T += 0.0040 * _g(lat - 1.05, 0.30) * top              # crown volume
-                T += 0.0035 * _g(th, 0.55) * _g(lat - 0.80, 0.20)     # front lift (textured fringe base)
-            else:
-                dl = _wrap_pi(lon - part_lon)
-                top = _sst(0.30, 0.60, lat)
-                T = _lerp(0.0055, 0.0165, top)
-                T += 0.0060 * top * _sst(0.05, -0.6, dl) * _g(th, 1.0)   # swept volume on the far side
-                T -= 0.0030 * top * _g(dl, 0.10) * _sst(0.4, 0.9, lat)  # part groove
-                T += 0.0035 * _g(lat - 0.95, 0.40) * top
-            return max(0.0009, T * (0.25 + 0.75 * edge))
-
-        self._hair_T = thick
-
-        def hcol(lon, lat, p, u, v):
-            T = thick(lon, lat)
-            k = _sst(0.0012, 0.0075, T)
-            c = _mixc(fade_col, hair, k)
-            # faint strand streaks
-            st = math.sin(lon * 23.0 + lat * 7.0) * math.sin(lon * 9.0 - lat * 31.0)
-            return _col(c, 0.94 + 0.08 * st * k)
-
-        shell = hd.surf(face=False, off=lambda s, t: thick(s, t))
-        self._hair_shell = shell
-
-        def hmap(u, v):
-            lon = math.pi / 2 + 2 * math.pi * u
-            h0 = hairline(lon) - 0.010
-            lat = h0 + (math.pi / 2 - h0) * (v ** 0.85)
-            return lon, min(lat, math.pi / 2 - 1e-4)
-
-        self._put(shell.mesh(hmap, 50, 16, hcol, "hairshell", wrap=True), H, "hair")
-
-        # ---- strand clumps (tapered flat locks) for texture & silhouette
-        rnd = _Rng(7 if style == "crop" else 19)
-        C = hd.C
-
-        def on_shell(dvec, lift):
-            lon, lat = _dir_to_ll(dvec)
-            p, n = shell.pn(lon, min(lat, math.pi / 2 - 1e-3))
-            return p + n * lift, n
-
-        def lock(d0, d1, n_pts, lift0, lift1, r0, flat, col, bend=0.0, sink=0.0015):
-            pts, rad = [], []
-            upv = None
-            for k in range(n_pts):
-                f = k / (n_pts - 1)
-                dv = _slerp(d0, d1, f)
-                lift = _lerp(lift0, lift1, f ** 1.6) + bend * math.sin(math.pi * f) - sink * (1 - f)
-                p, n = on_shell(dv, lift)
-                pts.append(p)
-                rad.append(r0 * (1.0 - 0.82 * f ** 1.3) + 0.0007)
-                if upv is None:
-                    upv = n
-            self._put(_tube(pts, rad, 5, lambda f: _mixc(col, hair_hi, 0.25 * f), "lock", flat=flat, up=upv, capn=1), H, "hair")
-
-        def ll_dir(lon, lat):
-            return hd.dir(lon, lat)
-
-        if style == "crop":
-            # textured top: clumps radiating from the crown towards the front, tips lifted
-            for i in range(20):
-                lo = math.pi / 2 + rnd(-1.05, 1.05)
-                la0 = rnd(1.00, 1.40)
-                d0 = ll_dir(math.pi / 2 + math.pi + rnd(-0.5, 0.5), la0) if rnd() < 0.3 else ll_dir(lo, la0)
-                d1 = ll_dir(lo + rnd(-0.12, 0.12), rnd(0.82, 0.95) if headband else rnd(0.74, 0.92))
-                col = hair if rnd() < 0.6 else (hair_hi if rnd() < 0.5 else hair_lo)
-                lock(d0, d1, 5, 0.0, rnd(0.0020, 0.0045), rnd(0.0100, 0.0130), 0.24, col, bend=0.0012, sink=0.003)
-            # front fringe: short forward/up flicks (kept above a headband)
-            fr_lat = 0.71 if headband else 0.64
-            for i in range(9):
-                lo = math.pi / 2 + (i - 4) * 0.13 + rnd(-0.03, 0.03)
-                d0 = ll_dir(lo, rnd(0.90, 1.02))
-                d1 = ll_dir(lo + rnd(-0.08, 0.08), fr_lat + rnd(-0.01, 0.04))
-                lock(d0, d1, 5, 0.0, rnd(0.0050, 0.0085), rnd(0.0095, 0.0115), 0.26,
-                     hair_hi if i % 3 == 0 else hair, bend=0.0030, sink=0.003)
-            # crown whorl clumps (visible from the broadcast camera behind)
-            for i in range(7):
-                lo = -math.pi / 2 + (i - 3.0) * 0.34
-                d0 = ll_dir(lo, 1.38)
-                d1 = ll_dir(lo + 0.30, rnd(0.82, 0.95))
-                lock(d0, d1, 5, 0.0, 0.0012, rnd(0.0095, 0.0115), 0.24, hair_lo if i % 2 else hair, bend=0.0010, sink=0.003)
-        else:
-            # side part, hair swept from the part towards the right side and back
-            for i in range(24):
-                la0 = rnd(0.55, 1.30)
-                lo0 = part_lon + rnd(-0.06, 0.02) if la0 < 1.2 else part_lon + rnd(-0.4, 0.2)
-                d0 = ll_dir(lo0, la0)
-                d1 = ll_dir(lo0 - rnd(0.9, 1.5), la0 - rnd(0.10, 0.35))
-                col = hair if rnd() < 0.6 else (hair_hi if rnd() < 0.5 else hair_lo)
-                lock(d0, d1, 6, 0.0, rnd(0.0015, 0.0035), rnd(0.0100, 0.0130), 0.24, col, bend=0.0025, sink=0.003)
-            # short side of the part
-            for i in range(7):
-                lo0 = part_lon + rnd(0.02, 0.10)
-                la0 = rnd(0.55, 1.05)
-                d0 = ll_dir(lo0, la0)
-                d1 = ll_dir(lo0 + rnd(0.45, 0.75), la0 - rnd(0.15, 0.30))
-                lock(d0, d1, 5, 0.0, 0.0012, rnd(0.0090, 0.0110), 0.24, hair_lo if i % 2 else hair, bend=0.0014, sink=0.003)
-            # front quiff sweeping up and across
-            for i in range(7):
-                lo0 = part_lon - 0.05 - i * 0.09
-                d0 = ll_dir(lo0, 0.60 + rnd(0.0, 0.05))
-                d1 = ll_dir(lo0 - rnd(0.55, 0.80), 0.80 + rnd(0.0, 0.10))
-                lock(d0, d1, 6, 0.0, rnd(0.0045, 0.0070), rnd(0.0105, 0.0125), 0.26,
-                     hair_hi if i % 2 == 0 else hair, bend=0.0035, sink=0.003)
-            # back of the head: clumps flowing down
-            for i in range(9):
-                lo = -math.pi / 2 + (i - 4) * 0.26
-                d0 = ll_dir(lo, rnd(1.05, 1.30))
-                d1 = ll_dir(lo + rnd(-0.1, 0.1), rnd(0.25, 0.45))
-                lock(d0, d1, 6, 0.0, 0.0010, rnd(0.0100, 0.0120), 0.24, hair_lo if i % 2 else hair, bend=0.0012, sink=0.003)
-
-        if headband:
-            self._build_headband(hd, P, headband)
-
-    def _build_headband(self, hd, P, headband):
-        H = self.head
-        stripe = P["shirt"] if _cdist(P["shirt"], headband) > 0.25 else P["accent"]
-        hb = _col(headband)
-        T = self._hair_T
-
-        def latc(lon):
-            th = abs(_wrap_pi(lon - math.pi / 2))
-            return 0.475 + 0.085 * (1.0 - math.cos(th)) * 0.5
-
-        HALF = 0.105
-
-        def band_off(s, t):
-            return T(s, t) + 0.0032
-
-        base = hd.surf(face=False)
-
-        ocache = {}
-
-        def band_k(k):
-            o = ocache.get(k)
-            if o is None:
-                lon = k * 0.02
-                o = 0.0
-                for dl in (-0.14, -0.07, 0.0, 0.07, 0.14):
-                    for f in (-1.25, -0.6, 0.0, 0.6, 1.25):
-                        o = max(o, T(lon + dl, latc(lon + dl) + f * HALF))
-                o += 0.0030
-                ocache[k] = o
-            return o
-
-        def band_o(lon):
-            # piecewise-linear over a 0.02 rad grid of window maxima -> continuous, smooth normals
-            f = lon / 0.02
-            k = math.floor(f)
-            t = f - k
-            return band_k(k) * (1.0 - t) + band_k(k + 1) * t
-
-        def band_fn(lon, v):
-            lat = latc(lon) + (v - 0.5) * 2.0 * HALF
-            p, n = base.pn(lon, lat)
-            return p + n * band_o(lon)
-
-        bs = _PSurf(band_fn, lambda s, t, p: p - hd.C, 1e-4, 1e-4)
-        TAU = 2.0 * math.pi
-        self._put(bs.mesh(lambda u, v: (math.pi / 2 + TAU * u, v), 48, 4, hb, "band", wrap=True), H, "band")
-        self._put(bs.lip(lambda u: math.pi / 2 + TAU * u, 1.0, +1, 0.0020, 0.0, 48, hb, _col(hb, 0.8), "band_top",
-                         inner=0.15), H, "band")
-        self._put(bs.lip(lambda u: math.pi / 2 + TAU * u, 0.0, -1, 0.0020, 0.0, 48, hb, _col(hb, 0.8), "band_bot",
-                         inner=0.15), H, "band")
-        self._put(bs.mesh(lambda u, v: (math.pi / 2 + TAU * u, 0.44 + 0.12 * v), 48, 1, stripe, "band_stripe",
-                          off=0.0006, wrap=True), H, "band")
-        # knot at the back + two short tails
-        kp, kn = bs.pn(-math.pi / 2, 0.5)
-        self._put(_ell(0.010, 0.008, 0.011, 12, 8, hb, "knot"), H, "band", pos=kp + kn * 0.004)
-        for s_, dz, dy in ((1, -0.050, -0.030), (-1, -0.060, -0.024)):
-            pts = [kp + kn * 0.004,
-                   kp + kn * 0.010 + Vec3(s_ * 0.010, dy * 0.45, dz * 0.35),
-                   kp + kn * 0.012 + Vec3(s_ * 0.018, dy * 0.85, dz * 0.70),
-                   kp + kn * 0.012 + Vec3(s_ * 0.023, dy * 1.10, dz * 1.00)]
-            self._put(_tube(pts, [0.0065, 0.0085, 0.0085, 0.0070], 8, hb, "band_tail", flat=0.22,
-                            up=Vec3(0, -1, 0)), H, "band")
+    # ------------------------------------------------------------ head, face & hair (head.py)
+    def _build_head(self, P, headband, number):
+        _, style, scale = LOOKS.get(number, ("", "spiky" if headband else "swept", (1.08, 1.08, 1.04)))
+        build_head(self, P, headband, style, scale)

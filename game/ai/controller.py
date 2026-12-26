@@ -14,6 +14,8 @@ LEVELS = {
     "简单": dict(speed=4.3, react=0.34, err=0.55, smash_p=0.25, jump_p=0.00, mistake=0.12, leave_out=0.35, anticip=0.2),
     "普通": dict(speed=5.1, react=0.25, err=0.38, smash_p=0.45, jump_p=0.10, mistake=0.06, leave_out=0.65, anticip=0.45),
     "困难": dict(speed=5.8, react=0.17, err=0.25, smash_p=0.62, jump_p=0.25, mistake=0.03, leave_out=0.9, anticip=0.7),
+    # the human's doubles partner: a sound professional at every difficulty, dives for whatever he cannot reach
+    "队友": dict(speed=5.6, react=0.17, err=0.28, smash_p=0.50, jump_p=0.15, mistake=0.03, leave_out=0.95, anticip=0.7, dive=0.92),
 }
 
 
@@ -39,6 +41,8 @@ class AIController:
         self.plan = None
         self.react_timer = 0.0
         self.seen_shot = -1
+        self.role = None             # doubles: "play" the shuttle or "cover" the partner
+        self.judged = False          # in or out has been decided for this shuttle
         self.serve_timer = None
         self.swung = False
         self.jumped = False
@@ -112,10 +116,10 @@ class AIController:
             self.swung = False
             self.dive_tried = False
             self.leaving = False
-            return self._goto(pos, _L(brain.target_pos(me), s), dt, slow=False)
-        if brain is not None and not self.swung and me.pending is None and not brain.responsible(me):
-            # partner's ball: cover the formation position, stay ready
-            self.plan = None
+            if me.pending is not None:       # the partner got it first: pull the racket back
+                w.hitting.cancel(me)
+                if me.char.clip is not None and me.char.clip_t < me.char.clip.contact:
+                    me.char.clip = None
             return self._goto(pos, _L(brain.target_pos(me), s), dt, slow=False)
 
         if sh.last == me.team:
@@ -161,13 +165,35 @@ class AIController:
                     # full-charge heavy smash / jump smash: explosive put-away punch
                     extra = 0.065 + 0.085 * (1.0 - anticip)
                     self.react_timer = min(self.react_timer + extra, 0.21 + 0.24 * (1.0 - anticip))
+                if doubles:
+                    self.react_timer *= 0.75     # half the court to cover: set for the smash earlier
             self.plan = None
             self.swung = False
             self.jumped = False
             self.dive_tried = False
             self.leaving = False
+            self.judged = False
+            self.role = None
+        if brain is not None:
+            role = "play" if brain.responsible(me) or me.pending is not None else "cover"
+            if role != self.role:
+                if self.role == "cover":     # taking over: he has been watching the shuttle all along
+                    self.react_timer = min(self.react_timer, 0.04)
+                self.role = role
+                self.plan = None
+            elif self.plan is not None and role == "play" and me.pending is None and me.dive is None \
+                    and w.sim_time > self.plan["t"] + 0.03:
+                self.plan = None             # went past: is there a later chance?
+            if self.plan is None and me.pending is None:
+                self.swung = self.jumped = self.dive_tried = False
+            if role == "cover":
+                self.react_timer -= dt
+                return self._goto(pos, self._cover_point(w, brain, pos), dt, slow=False)
         if self.react_timer > 0:
             self.react_timer -= dt
+            if (brain is not None and w.predict_path and w.sim_time - brain.t_shot > 0.04
+                    and self.react_timer > w.predict_path[-1][0] - w.sim_time - 0.10 and self._last_ditch(w, pos)):
+                return Vec3(0, 0, 0)     # a killed shuttle is down before he has read it: a reflex dive is all there is
             if self.in_smash and self.in_power >= 0.40:
                 # realistic human freeze / split-step while visually reading heavy smash direction
                 return Vec3(0, 0, 0)
@@ -181,9 +207,13 @@ class AIController:
             return Vec3(0, 0, 0)
         if self.leaving:
             return self._goto(pos, Vec3(pos.x, pos.y, 0), dt, slow=True)
+        if self._last_ditch(w, pos):
+            return Vec3(0, 0, 0)
         if self.plan is None:
             self.plan = self._make_plan(w)
             if self.plan is None:
+                if brain is not None and not self.leaving and w.predicted_land is not None:
+                    return self._goto(pos, _L(w.predicted_land, s), dt, slow=False)      # keep chasing it
                 return Vec3(0, 0, 0)
         plan = self.plan
         tleft = plan["t"] - w.sim_time
@@ -211,6 +241,7 @@ class AIController:
                         dive_p = 0.04 + 0.10 * anticip
                 else:
                     dive_p = 0.22 + 0.42 * anticip
+                dive_p = max(dive_p, self.p.get("dive", 0.0))
                 if random.random() < dive_p:
                     self.swung = True
                     w.ai_dive(_L(cp, s), me)
@@ -225,6 +256,48 @@ class AIController:
             w.ai_swing(plan["kind"], me)
         stand = plan["stand"]
         return self._goto(pos, stand, dt, slow=False)
+
+    def _last_ditch(self, w, pos):
+        """The partner never just watches a shuttle land: too late for a stroke, he throws himself at it."""
+        me = self.me
+        if ("dive" not in self.p or w.predicted_land is None or not w.predict_path or me.pending is not None
+                or me.dive is not None or me.jump is not None or self.dive_tried or me.stamina < C.COST["dive"]):
+            return False
+        left = w.predict_path[-1][0] - w.sim_time
+        land = _L(w.predicted_land, me.side)
+        dist = math.hypot(land.x - pos.x, land.y - pos.y)
+        if not (0.08 < left < 0.27 and land.y > 0.1 and 1.0 < dist < 3.3):
+            return False
+        self.dive_tried = self.swung = True
+        w.ai_dive(_L(land, me.side), me)
+        return True
+
+    def _cover_point(self, w, brain, pos):
+        """While the partner plays: between the formation and the spot where a missed shuttle can still be saved."""
+        s = self.me.side
+        home = _L(brain.target_pos(self.me), s)
+        after = brain.cover_from(self.me)
+        if after is None or self.react_timer > 0:
+            return home
+        mate = _L(brain.partner(self.me).pos, s)
+        best = None
+        for (t_abs, p, v) in w.predict_path:
+            lp = _L(p, s)
+            if t_abs < after or lp.y < 0.3 or not 0.25 < p.z < 2.6:
+                continue
+            # stand beside the line of flight, on the side away from the partner
+            d = Vec3(lp.x - mate.x, lp.y - mate.y, 0)
+            gap = d.length()
+            stand = Vec3(lp.x, min(7.2, lp.y + 0.45), 0)
+            if gap < 1.5:
+                stand = brain.spread(stand, mate, pos, 1.5)
+            late = (stand - Vec3(pos.x, pos.y, 0)).length() / self.p["speed"] - (t_abs - w.sim_time)
+            if best is None or late < best[0]:
+                best = (late, stand)
+        if best is None:
+            return home
+        k = brain.cover_weight(self.me)
+        return brain.spread(home * (1.0 - k) + best[1] * k, mate, pos, 1.45)
 
     def _goto(self, pos, tgt, dt, slow):
         d = Vec3(tgt.x - pos.x, tgt.y - pos.y, 0)
@@ -250,12 +323,13 @@ class AIController:
         # judge outs: sometimes leave a shuttle that is going long/wide
         half_w = 3.05 if getattr(w, "doubles", False) else 2.59
         out = abs(land.x) > half_w + 0.25 or land.y > 6.70 + 0.25
-        if out and random.random() < self.p["leave_out"] and w.serve_flag is False:
-            self.leaving = True
-            return None
-        if w.serve_flag and not w.serve_in_box_pred and random.random() < self.p["leave_out"]:
-            self.leaving = True
-            return None
+        if not self.judged:
+            self.judged = True
+            if (not w.serve_in_box_pred if w.serve_flag else out) and random.random() < self.p["leave_out"]:
+                self.leaving = True
+                if me is getattr(w, "mate", None) and getattr(w, "doubles", False):
+                    w.partner_call(me, "出界，放！")
+                return None
         can_jump = me.stamina >= C.JUMP_COST + C.COST["smash"] and random.random() < self.p["jump_p"] * 2
         zmax = 3.10 if can_jump else 2.80
         best = None
@@ -318,7 +392,8 @@ class AIController:
         opts = []
         if z >= 2.0:
             if st >= C.COST["smash"] and cy < 5.6:
-                opts.append(("smash", self.p["smash_p"] * (1.4 if cy < 4.0 else 0.8) * (1.5 if z >= 2.62 else 1.0)))
+                attack = 1.5 if getattr(w, "doubles", False) else 0.8         # doubles is the attacking game
+                opts.append(("smash", attack * self.p["smash_p"] * (1.4 if cy < 4.0 else 0.8) * (1.5 if z >= 2.62 else 1.0)))
             opts.append(("clear", 0.27 + (0.30 if pp.y > -2.6 else 0.0)))
             opts.append(("drive", 0.10 + (0.32 if pp.y > -3.4 else 0.0)))        # 平高球 behind a forward opponent
             opts.append(("drop", 0.30 + (0.35 if pp.y < -4.6 else 0.0)))
@@ -377,17 +452,20 @@ class AIController:
             # heavy charged / jump smash: high forced-error pressure -> decisive winner!
             smash_pressure = min(0.42, 0.03 + 0.36 * (pw ** 1.45) + (0.05 if (self.in_jump_smash and pw >= 0.60) else 0.0))
             p_err += smash_pressure * (1.15 - 0.35 * anticip)
+        doubles = getattr(w, "doubles", False)
+        if doubles and self.me.team == "A":
+            p_err *= C.DOUBLES_ERRORS
         p_err = min(0.88, p_err)
         if random.random() < p_err:
             self.fault = "net" if random.random() < (0.52 if self.in_smash else 0.45) else "out"
-        doubles = getattr(w, "doubles", False)
         if doubles:
             # doubles: hit into the space between / away from both opponents
             opps = [_L(o.pos, self.me.side) for o in self._opponents(w)]
             best, best_sc = 0.0, -1.0
-            for cand in (-2.4, -1.6, -0.8, 0.0, 0.8, 1.6, 2.4):
+            smash = shot in C.SMASHES                # smashes are placed: into the gap or down the line
+            for cand in (-2.7, -1.6, -0.8, 0.0, 0.8, 1.6, 2.7) if smash else (-2.4, -1.6, -0.8, 0.0, 0.8, 1.6, 2.4):
                 d = min(abs(cand - o.x) for o in opps)
-                sc = d + random.uniform(0, 0.6)
+                sc = d + random.uniform(0, 0.2 if smash else 0.6)
                 if sc > best_sc:
                     best, best_sc = cand, sc
             tx = best
