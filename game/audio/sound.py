@@ -1,8 +1,14 @@
-"""Procedurally generated sound effects for the badminton game.
+"""Procedurally generated sound effects, modelled on what is heard in a real badminton hall.
 
-Everything is synthesised with the Python standard library only (no numpy,
-no downloaded assets), written once as 22050 Hz / mono / 16-bit WAV files
-into a cache directory, and then loaded through Panda3D's loader.
+Everything is synthesised with the Python standard library only (no numpy, no assets), written once as
+32 kHz / mono / 16-bit WAV files into a cache directory, and then loaded through Panda3D's loader.
+
+How the realism is made:
+    * impacts are a burst of noise plus many heavily damped, inharmonic modes that die within a few
+      milliseconds.  A steady sine would be heard as a beep, so nothing rings;
+    * every impact carries the first echoes and the short tail of the hall;
+    * the crowd is made of single claps and single voices, never of one looped texture;
+    * everything heard often exists in several takes, picked at random and never twice in a row.
 
 Public API:
     snd = Sound(base.loader, cache_dir)
@@ -15,16 +21,19 @@ import math
 import os
 import random
 import struct
+import threading
 import wave
 from array import array
 
-VERSION = 1
-SR = 22050
+VERSION = 3
+SR = 32000
 TWO_PI = 2.0 * math.pi
 
-# Sounds that may overlap quickly get several loaded instances (round robin).
-POOLED = {"hit": 3, "hit_light": 3, "land": 2, "squeak": 2}
-AMBIENT_VOLUME = 0.55     # relative playback volume of the ambient loop
+# takes of each sound
+TAKES = {"hit": 5, "hit_light": 5, "smash": 4, "serve": 2, "net": 2, "land": 2, "swing": 4, "squeak": 6, "step": 5,
+         "slide": 2, "cheer": 2, "applause": 2, "ooh": 2, "groan": 2}
+VARY = 0.035              # natural sounds: random change of the playing speed
+AMBIENT_VOLUME = 0.40     # relative playback volume of the ambient loop
 
 
 # ---------------------------------------------------------------------------
@@ -153,7 +162,7 @@ def _to_pcm(x, peak_db, dc=True):
 
 
 def _write_wav(path, pcm):
-    tmp = path + ".tmp"
+    tmp = "%s.%d.tmp" % (path, os.getpid())
     w = wave.open(tmp, "wb")
     try:
         w.setnchannels(1)
@@ -221,9 +230,11 @@ def _voice(dst, table, start, n, f0, f1, amp, att, rel):
     nr = max(1, int(rel * SR))
     ia = amp / na
     ir = amp / nr
-    ph = _VRNG.random() * _TABLE
+    r = _VRNG.random
+    ph = r() * _TABLE
     mask = _MASK
     tail = n - nr
+    wob = drift = 0.0
     for i in range(end - start):
         if i < na:
             e = i * ia
@@ -231,318 +242,396 @@ def _voice(dst, table, start, n, f0, f1, amp, att, rel):
             e = (n - i) * ir
         else:
             e = amp
+        if not i & 127:                    # nobody holds a pitch: it wanders and trembles
+            drift = 0.86 * drift + 0.012 * (r() - 0.5)
+            wob = step * (drift + 0.010 * (r() - 0.5))
         dst[start + i] += table[int(ph) & mask] * e
-        ph += step
+        ph += step + wob
         step += dstep
 
 
 # ---------------------------------------------------------------------------
-# Individual sound designs
+# Building blocks of real sounds
 # ---------------------------------------------------------------------------
 
-def gen_hit_light(rng):
-    n = _n(0.07)
-    nz = _bandpass(_noise(n, rng), 3200, 1.0)
-    x = _mul(nz, _decay(n, 0.009, 0.0008), 1.2)
-    _add(x, _tone(n, 1800, 0.018), 0.45)
-    _add(x, _tone(n, 3950, 0.010), 0.12)
-    _add(x, _tone(n, 420, 0.012, 330), 0.25)
-    return _finalize(x, fade_in=0.0008)
+_ECHOES = ((0.0113, 0.30), (0.0171, 0.24), (0.0237, 0.26), (0.0319, 0.17), (0.0437, 0.15), (0.0593, 0.11), (0.0787, 0.08))
 
 
-def gen_hit(rng):
-    n = _n(0.11)
-    raw = _noise(n, rng)
-    nz = _bandpass(raw, 2300, 0.8)
-    x = _mul(nz, _decay(n, 0.014, 0.0006), 1.4)
-    hi = _highpass(raw, 4000)
-    _add(x, _mul(hi, _decay(n, 0.004)), 0.35)
-    _add(x, _tone(n, 1450, 0.030), 0.40)
-    _add(x, _tone(n, 2930, 0.020), 0.18)
-    _add(x, _tone(n, 260, 0.028, 170), 0.55)
-    return _finalize(x, fade_in=0.0006, fade_out=0.010)
+def _hall(x, rng, wet, tail=0.16, dark=2600.0):
+    """Impact x as heard in the hall: first echoes from floor, walls and stands, then a short diffuse tail."""
+    n = len(x)
+    soft = _lowpass(x, dark)
+    out = list(x)
+    for t, g in _ECHOES:
+        _add(out, soft, g * wet, _n(t * rng.uniform(0.94, 1.06)))
+    d = _n(0.018)
+    power = math.sqrt(sum(v * v for v in x) / SR) * 26.0
+    haze = _dull(_highpass(_noise(n - d, rng), 220), dark * 0.8, 2)
+    _add(out, _mul(haze, _decay(n - d, tail, 0.020), power), wet, d)
+    return out
 
 
-def gen_smash(rng):
-    n = _n(0.18)
-    raw = _noise(n, rng)
-    crack = _mul(_highpass(raw, 2500), _decay(n, 0.006, 0.0003), 1.6)
-    body = _mul(_bandpass(raw, 1500, 0.6), _decay(n, 0.030, 0.0005), 1.3)
-    x = crack
-    _add(x, body)
-    _add(x, _tone(n, 160, 0.055, 85), 0.9)
-    _add(x, _tone(n, 1100, 0.045), 0.35)
-    _add(x, _tone(n, 2650, 0.030), 0.20)
-    # gentle saturation for aggression without harshness
-    t = math.tanh
-    x = [t(v * 1.6) for v in x]
-    x = _lowpass(x, 7500)
-    return _finalize(x, fade_in=0.0004, fade_out=0.015)
-
-
-def gen_serve(rng):
-    n = _n(0.08)
-    x = _tone(n, 900, 0.016)
-    _add(x, _tone(n, 470, 0.022, 420), 0.7)
-    nz = _bandpass(_noise(n, rng), 2000, 1.2)
-    _add(x, _mul(nz, _decay(n, 0.006)), 0.6)
-    return _finalize(x, fade_in=0.0008, fade_out=0.008)
-
-
-def gen_net(rng):
-    n = _n(0.15)
-    nz = _lowpass(_lowpass(_noise(n, rng), 650), 650)
-    x = _mul(nz, _decay(n, 0.040, 0.005), 3.0)
-    _add(x, _tone(n, 130, 0.045, 95, attack=0.004), 0.5)
-    return _finalize(x, fade_in=0.002, fade_out=0.020)
-
-
-def gen_land(rng):
-    n = _n(0.06)
-    nz = _bandpass(_noise(n, rng), 4000, 1.4)
-    x = _mul(nz, _decay(n, 0.005, 0.0004), 1.0)
-    _add(x, _tone(n, 2500, 0.006), 0.5)
-    _add(x, _tone(n, 700, 0.008), 0.25)
-    return _finalize(x, fade_in=0.0005, fade_out=0.008)
-
-
-def gen_whistle(rng):
-    n = _n(0.45)
-    sin = math.sin
-    x = [0.0] * n
-    breath = _bandpass(_noise(n, rng), 3000, 2.0)
-    segs = ((0.0, 0.17), (0.23, 0.45))
-    for t0, t1 in segs:
-        i0, i1 = _n(t0), _n(t1)
-        na, nr = _n(0.012), _n(0.025)
-        ph = 0.0
-        L = i1 - i0
-        for i in range(L):
-            t = i / SR
-            trill = 0.5 + 0.5 * sin(TWO_PI * 31.0 * t)    # pea rattle
-            f = 2980.0 + 90.0 * trill
-            ph += TWO_PI * f / SR
-            e = min(1.0, i / na, (L - i) / nr)
-            am = 0.55 + 0.45 * trill
-            v = sin(ph) + 0.12 * sin(2.0 * ph)
-            x[i0 + i] += (v * am + breath[i0 + i] * 0.6) * e
-    return _finalize(x, fade_in=0.002, fade_out=0.01)
-
-
-def _applause(n, env, rng, density, f=1500.0):
-    """Sparse random clap impulses shaping noise -> applause texture."""
-    r = rng.random
-    k = math.exp(-1.0 / (0.004 * SR))
-    c = 0.0
-    out = [0.0] * n
-    for i in range(n):
-        if r() < density * env[i]:
-            c += 0.4 + r()
-        c *= k
-        out[i] = (r() * 2.0 - 1.0) * c
-    return _bandpass(out, f, 0.7)
-
-
-def gen_cheer(rng, tables):
-    n = _n(2.2)
-    env = [0.0] * n
-    for i in range(n):
-        t = i / SR
-        if t < 0.35:
-            u = t / 0.35
-            e = u * u * (3 - 2 * u)
-        elif t < 1.0:
-            e = 1.0 + 0.08 * math.sin((t - 0.35) / 0.65 * math.pi)
-        else:
-            u = (t - 1.0) / 1.2
-            e = (1.0 - u) ** 1.6
-        env[i] = e
-    roar = _highpass(_lowpass(_noise(n, rng), 2200), 250)
-    x = _mul(roar, env, 0.55)
-    _add(x, _applause(n, env, rng, 0.07), 1.3)
-    names = ("ah", "oh", "eh", "oo", "ee", "ah", "oh")
-    for _ in range(42):
-        t0 = rng.uniform(0.02, 1.25)
-        dur = rng.uniform(0.25, 0.7)
-        f0 = rng.uniform(190, 420)
-        f1 = f0 * rng.uniform(1.0, 1.35)     # rising "woo!"
-        ei = env[min(n - 1, _n(t0 + dur * 0.5))]
-        _voice(x, tables[rng.choice(names)], _n(t0), _n(dur), f0, f1,
-               rng.uniform(0.05, 0.12) * (0.4 + ei), 0.06, dur * 0.5)
-    x = _lowpass(x, 4500)
-    return _finalize(x, fade_in=0.01, fade_out=0.05)
-
-
-def gen_groan(rng, tables):
-    n = _n(1.0)
-    x = [0.0] * n
-    for _ in range(12):
-        t0 = rng.uniform(0.0, 0.08)
-        dur = rng.uniform(0.6, 0.9)
-        f0 = rng.uniform(165, 260)
-        _voice(x, tables[rng.choice(("oh", "oh", "oo", "ah"))], _n(t0),
-               _n(dur), f0, f0 * rng.uniform(0.62, 0.75),
-               rng.uniform(0.12, 0.2), rng.uniform(0.07, 0.14), dur * 0.55)
-    nz = _lowpass(_highpass(_noise(n, rng), 150), 700)
-    env = _decay(n, 0.35, 0.1)
-    _add(x, _mul(nz, env), 0.5)
-    x = _lowpass(x, 2800)
-    return _finalize(x, fade_in=0.01, fade_out=0.08)
-
-
-def gen_ambient(rng, tables):
-    loop = _n(6.0)
-    xf = _n(1.0)
-    n = loop + xf
-    nz = _lowpass(_bandpass(_noise(n, rng), 480, 0.5), 1600)
-    # slow random amplitude drift (control points every 0.25 s)
-    step = _n(0.25)
-    pts = [rng.uniform(0.65, 1.0) for _ in range(n // step + 2)]
-    x = [0.0] * n
-    for i in range(n):
-        j = i // step
-        u = (i - j * step) / step
-        u = u * u * (3 - 2 * u)
-        x[i] = nz[i] * (pts[j] + (pts[j + 1] - pts[j]) * u)
-    names = ("ah", "eh", "oh", "ee", "oo")
-    for _ in range(46):
-        dur = rng.uniform(0.08, 0.28)
-        t0 = rng.uniform(0.0, (n - _n(dur)) / SR)
-        f0 = rng.uniform(100, 250)
-        _voice(x, tables[rng.choice(names)], _n(t0), _n(dur), f0,
-               f0 * rng.uniform(0.85, 1.15), rng.uniform(0.04, 0.1),
-               0.025, dur * 0.4)
-    # a few faint distant claps
-    for _ in range(6):
-        p = rng.randrange(0, n - 400)
-        for i in range(300):
-            x[p + i] += (rng.random() * 2 - 1) * 0.25 * math.exp(-i / 50.0)
-    x = _lowpass(x, 2400)
-    # seamless loop: equal-power crossfade of the tail into the head
-    out = x[:loop]
-    for i in range(xf):
-        th = (math.pi * 0.5) * i / xf
-        out[i] = x[i] * math.sin(th) + x[loop + i] * math.cos(th)
-    return _to_pcm(out, -12.0)
-
-
-def gen_squeak(rng):
-    n = _n(0.12)
-    sin = math.sin
-    x = [0.0] * n
-    f0, f1 = 1200.0, 2400.0
-    ph = 0.0
-    na, nr = _n(0.01), _n(0.03)
-    for i in range(n):
-        u = i / n
-        f = f0 * (f1 / f0) ** u
-        rough = 1.0 + 0.25 * sin(TWO_PI * 85.0 * i / SR + 1.3 * sin(i * 0.013))
-        ph += TWO_PI * f / SR
-        e = min(1.0, i / na, (n - i) / nr)
-        x[i] = (sin(ph) + 0.4 * sin(2 * ph) + 0.2 * sin(3 * ph)) * e * rough
-    x = _lowpass(x, 6000)
-    return _finalize(x, fade_in=0.002, fade_out=0.01)
-
-
-def gen_click(rng):
-    n = _n(0.03)
-    x = _tone(n, 2000, 0.004)
-    _add(x, _tone(n, 1000, 0.007), 0.6)
-    _add(x, _mul(_highpass(_noise(n, rng), 3000), _decay(n, 0.0015)), 0.4)
-    return _finalize(x, fade_in=0.0005, fade_out=0.006)
-
-
-def gen_hover(rng):
-    n = _n(0.02)
-    x = _tone(n, 3200, 0.003, attack=0.001)
-    _add(x, _tone(n, 1600, 0.004, attack=0.001), 0.3)
-    return _finalize(x, peak_db=-9.0, fade_in=0.001, fade_out=0.006)
-
-
-def gen_error(rng):
-    n = _n(0.25)
-    sin = math.sin
-    x = [0.0] * n
-    for t0, t1, f in ((0.0, 0.11, 220.0), (0.13, 0.25, 175.0)):
-        i0, i1 = _n(t0), _n(t1)
-        L = i1 - i0
-        na, nr = _n(0.006), _n(0.02)
-        w = TWO_PI * f / SR
-        for i in range(L):
-            p = w * i
-            v = (sin(p) + 0.5 * sin(2 * p) + 0.33 * sin(3 * p)
-                 + 0.22 * sin(4 * p) + 0.15 * sin(5 * p))
-            x[i0 + i] += v * min(1.0, i / na, (L - i) / nr)
-    x = _lowpass(x, 1800)
-    return _finalize(x, fade_in=0.002, fade_out=0.01)
-
-
-def _bell(n, f, tau):
-    x = _tone(n, f, tau, attack=0.002)
-    _add(x, _tone(n, f * 2.0, tau * 0.6, attack=0.002), 0.25)
-    _add(x, _tone(n, f * 2.76, tau * 0.35, attack=0.002), 0.12)
+def _modes(n, rng, modes, detune=0.05, attack=0.0004):
+    """Struck body: (frequency, decay time, level) for every mode, each take tuned a little differently."""
+    x = _zeros(n)
+    for f, tau, g in modes:
+        _add(x, _tone(min(n, _n(tau * 9.0) + 1), f * rng.uniform(1.0 - detune, 1.0 + detune), tau,
+                      phase=rng.random() * TWO_PI, attack=attack), g * rng.uniform(0.75, 1.25))
     return x
 
 
-def gen_point(rng):
-    n = _n(0.35)
-    x = [0.0] * n
-    _add(x, _bell(n, 1318.5, 0.14), 0.8)
-    d = _n(0.07)
-    _add(x, _bell(n - d, 1760.0, 0.16), 0.9, d)
-    d2 = _n(0.12)
-    _add(x, _bell(n - d2, 2637.0, 0.08), 0.25, d2)
-    return _finalize(x, fade_in=0.001, fade_out=0.03)
+def _dull(x, fc, times=3):
+    """Steep low-pass: takes away the hiss that a single filter leaves."""
+    for _ in range(times):
+        x = _lowpass(x, fc)
+    return x
 
 
-def gen_lose(rng):
-    n = _n(0.4)
-    x = [0.0] * n
-    for t0, f in ((0.0, 392.0), (0.17, 311.1)):
-        d = _n(t0)
-        m = n - d
-        nt = _tone(m, f, 0.12, f * 0.985, attack=0.01)
-        _add(nt, _tone(m, f * 2, 0.07, attack=0.01), 0.25)
-        _add(x, nt, 1.0, d)
-    x = _lowpass(x, 2500)
-    return _finalize(x, fade_in=0.003, fade_out=0.04)
+def _sweep(x, centre, q):
+    """State-variable band-pass whose centre frequency follows centre(0..1)."""
+    n = len(x)
+    low = band = 0.0
+    out = [0.0] * n
+    f = 0.0
+    for i, v in enumerate(x):
+        if not i & 31:
+            f = 2.0 * math.sin(math.pi * min(centre(i / n), SR / 7.0) / SR)
+        low += f * band
+        band += f * (v - low - band / q)
+        out[i] = band / q
+    return out
 
 
-_SIMPLE = {
-    "hit_light": gen_hit_light, "hit": gen_hit, "smash": gen_smash,
-    "serve": gen_serve, "net": gen_net, "land": gen_land,
-    "whistle": gen_whistle, "squeak": gen_squeak, "click": gen_click,
-    "hover": gen_hover, "error": gen_error, "point": gen_point,
-    "lose": gen_lose,
-}
-_CROWD = {"cheer": gen_cheer, "groan": gen_groan, "ambient": gen_ambient}
+# ---------------------------------------------------------------------------
+# Racket, shuttle, shoes
+# ---------------------------------------------------------------------------
+
+# string bed (about 1 kHz upwards), frame and shaft: gone after some milliseconds, the cork sits below
+_STRINGS = ((1080, .0065, .55), (1530, .0055, .42), (2190, .0045, .40), (2870, .0036, .30), (3720, .0028, .24),
+            (4850, .0020, .18), (6300, .0014, .12))
+
+
+def gen_hit(rng):
+    """Clear, lift, drive: a dry, full 'pock'."""
+    n = _n(0.42)
+    raw = _noise(n, rng)
+    x = _mul(_bandpass(raw, 1900 * rng.uniform(0.9, 1.1), 0.5), _decay(n, 0.0050, 0.0004), 1.5)
+    _add(x, _mul(_highpass(raw, 4200), _decay(n, 0.0016, 0.0002)), 0.45)
+    _add(x, _modes(n, rng, _STRINGS), 0.75)
+    _add(x, _modes(n, rng, ((330, .0085, .5), (610, .0070, .4))), 0.8)
+    return _finalize(_hall(_lowpass(x, 7000), rng, 0.42), fade_in=0.0004, fade_out=0.05)
+
+
+def gen_hit_light(rng):
+    """Net shot, drop, block: the shuttle only touches the strings."""
+    n = _n(0.26)
+    raw = _noise(n, rng)
+    x = _mul(_bandpass(raw, 1500 * rng.uniform(0.9, 1.1), 0.6), _decay(n, 0.0034, 0.0008), 1.2)
+    _add(x, _modes(n, rng, _STRINGS[:4], attack=0.0009), 0.60)
+    _add(x, _modes(n, rng, ((420, .0070, .5), (760, .0050, .35)), attack=0.0009), 0.9)
+    return _finalize(_hall(_dull(x, 4200, 2), rng, 0.28), fade_in=0.0006, fade_out=0.04)
+
+
+def gen_smash(rng):
+    """The shuttle is crushed on the strings: a whip crack with weight below, answered by the whole hall."""
+    n = _n(0.75)
+    raw = _noise(n, rng)
+    x = _mul(_highpass(raw, 2600), _decay(n, 0.0030, 0.0002), 1.3)
+    _add(x, _mul(_bandpass(raw, 1500 * rng.uniform(0.92, 1.08), 0.45), _decay(n, 0.0075, 0.0003)), 2.3)
+    _add(x, _modes(n, rng, _STRINGS), 0.8)
+    _add(x, _modes(n, rng, ((195, .010, .45), (310, .009, .5), (560, .007, .5), (840, .006, .45))), 0.8)
+    t = math.tanh
+    x = [t(v * 1.9) for v in x]
+    return _finalize(_hall(_lowpass(x, 8000), rng, 0.50, 0.17, 2800.0), fade_in=0.0003, fade_out=0.10)
+
+
+def gen_serve(rng):
+    n = _n(0.30)
+    raw = _noise(n, rng)
+    x = _mul(_bandpass(raw, 1600, 0.6), _decay(n, 0.0042, 0.0006), 1.3)
+    _add(x, _modes(n, rng, _STRINGS[:5], attack=0.0006), 0.65)
+    _add(x, _modes(n, rng, ((380, .0080, .5), (690, .0060, .4))), 0.8)
+    return _finalize(_hall(_dull(x, 5500, 2), rng, 0.35), fade_in=0.0005, fade_out=0.04)
+
+
+def gen_swing(rng):
+    """Racket cutting the air."""
+    n = _n(rng.uniform(0.17, 0.22))
+    peak, top = rng.uniform(0.52, 0.62), rng.uniform(1500, 2000)
+    x = _sweep(_noise(n, rng), lambda u: 380.0 + top * math.exp(-((u - peak) / 0.17) ** 2), 1.5)
+    for i in range(n):
+        u = i / n
+        x[i] *= math.exp(-((u - peak) / 0.19) ** 2)
+    return _finalize(_dull(x, 2800, 2), fade_in=0.02, fade_out=0.03)
+
+
+def gen_net(rng):
+    """Shuttle dropping into the mesh: a dull pat and the rustle of cords and feathers."""
+    n = _n(0.34)
+    raw = _noise(n, rng)
+    x = _mul(_lowpass(_lowpass(raw, 520), 700), _decay(n, 0.016, 0.002), 3.2)
+    rustle = _dull(_bandpass(raw, 1700, 0.8), 2600, 2)
+    e = 0.0
+    for i in range(n):
+        if rng.random() < 0.012 * math.exp(-i / (0.07 * SR)):
+            e += rng.uniform(0.2, 0.7)
+        e *= 0.9965
+        x[i] += rustle[i] * e * 0.42
+    return _finalize(_hall(x, rng, 0.25), fade_in=0.002, fade_out=0.05)
+
+
+def gen_land(rng):
+    """Cork on the mat, one tiny bounce, feathers scraping."""
+    n = _n(0.32)
+    raw = _noise(n, rng)
+    tick = _mul(_bandpass(raw, 1100, 0.7), _decay(n, 0.0030, 0.0005), 1.0)
+    _add(tick, _modes(n, rng, ((240, .011, .8), (470, .008, .7), (930, .005, .4), (1700, .003, .25))), 1.0)
+    tick = _dull(tick, 3600, 2)
+    x = list(tick)
+    _add(x, tick, 0.28, _n(rng.uniform(0.070, 0.095)))
+    _add(x, _mul(_bandpass(raw, 3800, 0.8), _decay(n, 0.030, 0.012)), 0.10, _n(0.01))
+    return _finalize(_hall(x, rng, 0.28), fade_in=0.0005, fade_out=0.05)
+
+
+def gen_step(rng):
+    """Rubber sole on a sprung floor: soft, low, short."""
+    n = _n(0.20)
+    raw = _noise(n, rng)
+    x = _mul(_lowpass(_lowpass(raw, 260), 420), _decay(n, 0.014, 0.003), 4.0)
+    _add(x, _modes(n, rng, ((88, .022, .7), (152, .016, .5)), 0.10, 0.003), 0.7)
+    _add(x, _mul(_bandpass(raw, 900 * rng.uniform(0.8, 1.2), 0.8), _decay(n, 0.0065, 0.002)), 0.20)
+    return _finalize(_hall(_dull(x, 1100), rng, 0.12, 0.10, 700.0), fade_in=0.002, fade_out=0.05)
+
+
+def gen_squeak(rng):
+    """Shoe on the court mat: the rubber sticks and slips hundreds of times a second, never evenly."""
+    n = _n(rng.uniform(0.07, 0.15))
+    x = [0.0] * (n + _n(0.12))
+    f = rng.uniform(820, 1250)
+    bend = rng.uniform(-0.16, 0.22)
+    ph, jit, grip = 0.0, 0.0, 1.0
+    for i in range(n):
+        u = i / n
+        ph += f * (1.0 + bend * math.sin(math.pi * u) + jit) / SR
+        if ph >= 1.0:                                   # one slip
+            ph -= 1.0
+            jit = 0.7 * jit + rng.gauss(0.0, 0.020)
+            grip = max(0.15, min(1.0, grip + rng.gauss(0.0, 0.22)))
+        env = min(1.0, u / 0.12, (1.0 - u) / 0.35)
+        x[i] = ((1.0 - 2.0 * ph) * grip + rng.uniform(-0.35, 0.35)) * env
+    y = _bandpass(x, rng.uniform(2000, 2700), 2.2)
+    _add(y, _bandpass(x, rng.uniform(3500, 4500), 2.5), 0.55)
+    _add(y, _bandpass(x, 1050, 1.0), 0.25)
+    return _finalize(_hall(y, rng, 0.35), fade_in=0.004, fade_out=0.05)
+
+
+def gen_slide(rng):
+    """Body and shirt sliding over the mat after a dive."""
+    n = _n(0.62)
+    raw = _noise(n, rng)
+    x = _mul(_lowpass(_lowpass(raw, 210), 300), _decay(n, 0.045, 0.004), 6.0)
+    _add(x, _modes(n, rng, ((72, .045, .9), (118, .030, .6)), 0.08, 0.004), 0.9)
+    rub = _sweep(_noise(n, rng), lambda u: 1500.0 - 900.0 * u, 0.9)
+    _add(x, _mul(_dull(rub, 1800, 2), _decay(n, 0.17, 0.09)), 0.60)
+    return _finalize(_hall(x, rng, 0.15, 0.12, 900.0), fade_in=0.003, fade_out=0.08)
+
+
+# ---------------------------------------------------------------------------
+# Crowd
+# ---------------------------------------------------------------------------
+
+def _claps(n, rng, env, count):
+    """`count` single hand claps spread over the envelope env(t in s): near ones clear, most far away."""
+    kinds = []
+    for _ in range(18):
+        m = _n(0.030)
+        raw = _noise(m, rng)
+        k = _mul(_bandpass(raw, rng.uniform(750, 1900), rng.uniform(0.8, 1.6)), _decay(m, rng.uniform(.0035, .0075), .0008))
+        _add(k, _mul(_highpass(raw, 2500), _decay(m, 0.0016)), 0.25)
+        kinds.append((k, _lowpass(k, 1700)))
+    x = _zeros(n)
+    dur = n / SR
+    people = [(rng.uniform(0.0, 0.3), rng.uniform(0.17, 0.29), rng.choice(kinds), rng.random() ** 3) for _ in range(count)]
+    for start, beat, (near, far), dist in people:       # everybody claps in a rhythm of his own
+        t = start
+        while t < dur - 0.04:
+            e = env(t)
+            if rng.random() < e * 1.3:
+                _add(x, near if dist > 0.45 else far, (0.10 + dist) * (0.4 + 0.6 * e) * rng.uniform(0.7, 1.1), _n(t))
+            t += beat * rng.uniform(0.90, 1.10)
+    return x
+
+
+def _roar(n, rng, env, formants):
+    """Hundreds of voices blurred into one: breath through the resonances of open mouths."""
+    raw = _noise(n, rng)
+    x = _zeros(n)
+    for f, q, g in formants:
+        _add(x, _bandpass(raw, f, q), g)
+    lvl = 1.0
+    for i in range(n):
+        if not i & 511:
+            lvl = max(0.6, min(1.3, lvl + rng.gauss(0.0, 0.05)))
+            e = env(i / SR) * lvl
+        x[i] *= e
+    return x
+
+
+def _voices(x, rng, tables, count, names, span, dur, pitch, glide, env, level):
+    n = len(x)
+    for _ in range(count):
+        t0, d = rng.uniform(*span), rng.uniform(*dur)
+        man = rng.random() < 0.6
+        f0 = rng.uniform(*pitch) * (1.0 if man else 1.75)
+        _voice(x, tables[rng.choice(names)], _n(t0), min(_n(d), n - _n(t0)), f0, f0 * rng.uniform(*glide),
+               level * rng.uniform(0.3, 1.0) * env(t0 + 0.4 * d), 0.07, d * 0.5)
+
+
+def _burst(up, hold, down):
+    def env(t):
+        if t < up:
+            return (t / up) ** 1.5
+        return 1.0 if t < hold else max(0.0, 1.0 - (t - hold) / down) ** 1.7
+    return env
+
+
+_OPEN = ((620, 1.3, 1.0), (1080, 1.8, 0.75), (2500, 2.0, 0.22))
+_ROUND = ((430, 1.5, 1.0), (820, 2.0, 0.55), (2300, 2.0, 0.08))
+
+
+def gen_cheer(rng, tables):
+    """Point won: a shout goes up and turns into applause."""
+    n = _n(3.0)
+    shout, clap = _burst(0.16, 0.65, 1.5), _burst(0.55, 1.3, 1.65)
+    x = _roar(n, rng, shout, _OPEN)
+    _voices(x, rng, tables, 46, ("ah", "ah", "eh", "oh"), (0.0, 0.5), (0.45, 1.1), (150, 235), (0.85, 1.25), shout, 0.085)
+    x = _dull(x, 3200, 2)
+    _add(x, _claps(n, rng, clap, 90), 0.62)
+    return _finalize(_hall(_dull(x, 5000, 2), rng, 0.30, 0.3), fade_in=0.01, fade_out=0.15)
+
+
+def gen_applause(rng, tables):
+    n = _n(3.2)
+    x = _claps(n, rng, _burst(0.45, 1.5, 1.7), 105)
+    _add(x, _dull(_roar(n, rng, _burst(0.4, 1.0, 1.6), _OPEN), 2600, 2), 0.18)
+    return _finalize(_hall(_dull(x, 5000, 2), rng, 0.30, 0.3), fade_in=0.01, fade_out=0.15)
+
+
+def gen_ooh(rng, tables):
+    """A heavy smash or a dive: the stands gasp."""
+    n = _n(1.25)
+    env = _burst(0.14, 0.38, 0.85)
+    x = _roar(n, rng, env, _ROUND)
+    _voices(x, rng, tables, 34, ("oh", "oh", "oo"), (0.0, 0.16), (0.5, 1.0), (125, 195), (1.02, 1.22), env, 0.10)
+    return _finalize(_hall(_dull(x, 2000), rng, 0.30, 0.3, 1800.0), fade_in=0.02, fade_out=0.15)
+
+
+def gen_groan(rng, tables):
+    """Point lost: a disappointed, falling 'ohh' and a little polite clapping."""
+    n = _n(2.0)
+    env = _burst(0.18, 0.45, 1.1)
+    x = _roar(n, rng, env, _ROUND)
+    _voices(x, rng, tables, 38, ("oh", "oh", "oo", "ah"), (0.0, 0.22), (0.6, 1.2), (120, 190), (0.68, 0.84), env, 0.10)
+    x = _dull(x, 1900)
+    _add(x, _claps(n, rng, _burst(0.9, 1.2, 0.8), 14), 0.30)
+    return _finalize(_hall(x, rng, 0.30, 0.3, 1800.0), fade_in=0.02, fade_out=0.2)
+
+
+def gen_ambient(rng, tables):
+    """A waiting crowd: babble of many talkers, the air of a big hall, now and then a clap."""
+    loop, xf = _n(9.0), _n(1.0)
+    n = loop + xf
+    x = _mul(_lowpass(_lowpass(_noise(n, rng), 130), 200), [1.0] * n, 1.1)
+    for _ in range(7):                                  # groups of talkers: noise cut into syllables
+        f1, f2 = rng.uniform(320, 650), rng.uniform(900, 1700)
+        raw = _noise(n, rng)
+        y = _bandpass(raw, f1, 1.6)
+        _add(y, _bandpass(raw, f2, 2.2), 0.40)
+        e = goal = 0.3
+        left = 0
+        for i in range(n):
+            if left <= 0:
+                left = _n(rng.uniform(0.07, 0.24))
+                goal = rng.uniform(0.05, 0.35) if rng.random() < 0.35 else rng.uniform(0.4, 1.0)
+            left -= 1
+            e += (goal - e) * 0.0011
+            y[i] *= e
+        _add(x, y, 0.42)
+    _voices(x, rng, tables, 110, ("ah", "eh", "oh", "ee", "oo"), (0.0, 9.5), (0.09, 0.26), (95, 150), (0.85, 1.12),
+            lambda t: 1.0, 0.035)
+    _add(x, _claps(n, rng, lambda t: 0.03, 14), 0.35)
+    x = _dull(x, 2400, 2)
+    out = x[:loop]                                      # seamless: the tail fades into the head
+    for i in range(xf):
+        th = (math.pi * 0.5) * i / xf
+        out[i] = x[i] * math.sin(th) + x[loop + i] * math.cos(th)
+    return _to_pcm(out, -10.0)
+
+
+# ---------------------------------------------------------------------------
+# Interface: short and unobtrusive
+# ---------------------------------------------------------------------------
+
+def gen_click(rng):
+    n = _n(0.05)
+    x = _mul(_bandpass(_noise(n, rng), 2100, 0.9), _decay(n, 0.0020, 0.0004), 1.0)
+    _add(x, _modes(n, rng, ((620, .006, .6), (1350, .004, .4)), 0.0), 0.8)
+    return _finalize(x, peak_db=-7.0, fade_in=0.0005, fade_out=0.01)
+
+
+def gen_hover(rng):
+    n = _n(0.03)
+    x = _mul(_bandpass(_noise(n, rng), 2600, 1.0), _decay(n, 0.0014, 0.0004), 1.0)
+    return _finalize(x, peak_db=-16.0, fade_in=0.0005, fade_out=0.008)
+
+
+def gen_error(rng):
+    """Out of breath / not possible: two dull knocks."""
+    n = _n(0.24)
+    knock = _modes(n, rng, ((135, .022, 1.0), (260, .014, .5), (480, .006, .2)), 0.0, 0.002)
+    x = list(knock)
+    _add(x, knock, 0.8, _n(0.105))
+    return _finalize(x, peak_db=-6.0, fade_in=0.002, fade_out=0.03)
+
+
+_SIMPLE = {"hit_light": gen_hit_light, "hit": gen_hit, "smash": gen_smash, "serve": gen_serve, "swing": gen_swing,
+           "net": gen_net, "land": gen_land, "step": gen_step, "squeak": gen_squeak, "slide": gen_slide,
+           "click": gen_click, "hover": gen_hover, "error": gen_error}
+_CROWD = {"cheer": gen_cheer, "applause": gen_applause, "ooh": gen_ooh, "groan": gen_groan, "ambient": gen_ambient}
 SOUND_NAMES = tuple(_SIMPLE) + tuple(_CROWD)
 
 
-def wav_path(cache_dir, name):
-    return os.path.join(cache_dir, "%s_v%d.wav" % (name, VERSION))
+def wav_path(cache_dir, name, take=0):
+    return os.path.join(cache_dir, "%s_%d_v%d.wav" % (name, take, VERSION))
 
 
-def generate_all(cache_dir, force=False):
+def missing(cache_dir, names):
+    return [n for n in names if not all(os.path.exists(wav_path(cache_dir, n, t)) for t in range(TAKES.get(n, 1)))]
+
+
+def generate_all(cache_dir, force=False, names=SOUND_NAMES):
     """Write any missing WAVs into cache_dir. Returns list of generated names."""
     os.makedirs(cache_dir, exist_ok=True)
     made = []
     tables = None
     for idx, name in enumerate(SOUND_NAMES):
-        path = wav_path(cache_dir, name)
-        if not force and os.path.exists(path):
+        if name not in names:
             continue
-        rng = random.Random(1000 + idx * 7919)
-        _VRNG.seed(idx)
-        if name in _CROWD:
-            if tables is None:
-                trng = random.Random(42)
-                tables = {k: _vowel_table(v, trng) for k, v in _VOWELS.items()}
-            pcm = _CROWD[name](rng, tables)
-        else:
-            pcm = _SIMPLE[name](rng)
-        _write_wav(path, pcm)
-        made.append(name)
+        for take in range(TAKES.get(name, 1)):
+            path = wav_path(cache_dir, name, take)
+            if not force and os.path.exists(path):
+                continue
+            rng = random.Random(1000 + idx * 7919 + take * 104729)
+            _VRNG.seed(idx * 100 + take)
+            if name in _CROWD:
+                if tables is None:
+                    trng = random.Random(42)
+                    tables = {k: _vowel_table(v, trng) for k, v in _VOWELS.items()}
+                pcm = _CROWD[name](rng, tables)
+            else:
+                pcm = _SIMPLE[name](rng)
+            _write_wav(path, pcm)
+            made.append(name)
     return made
 
 
@@ -557,26 +646,49 @@ class Sound:
         self._sounds = {}       # name -> list of AudioSound
         self._rr = {}
         self._ambient_on = False
+        self._loader, self._dir = loader, cache_dir
         try:
-            generate_all(cache_dir)
+            generate_all(cache_dir, names=tuple(_SIMPLE))
+            late = missing(cache_dir, _CROWD)
         except Exception as e:     # disk problems etc.
             print("[sound] generation failed:", e)
             return
+        self._load([n for n in SOUND_NAMES if n not in late])
+        if late:                   # first start: the crowd takes some seconds, the game does not wait for it
+            self._worker = threading.Thread(target=self._make_crowd, args=(late,), daemon=True)
+            self._worker.start()
+            from direct.task.TaskManagerGlobal import taskMgr
+            taskMgr.doMethodLater(0.5, self._crowd_ready, "sound-crowd", extraArgs=[late])
+
+    def _make_crowd(self, late):
+        try:
+            for name in late:
+                generate_all(self._dir, names=(name,))
+        except Exception as e:
+            print("[sound] generation failed:", e)
+
+    def _crowd_ready(self, late):
+        """Task: load the crowd as soon as it has been written."""
+        from direct.task import Task
+        if self._worker.is_alive():
+            return Task.again
+        self._load([n for n in late if not missing(self._dir, (n,))])
+        if self._ambient_on:
+            self.start_ambient()
+        return Task.done
+
+    def _load(self, names):
         try:
             from panda3d.core import Filename
-            for name in SOUND_NAMES:
-                fn = Filename.fromOsSpecific(wav_path(cache_dir, name))
+            for name in names:
                 inst = []
-                for _ in range(POOLED.get(name, 1)):
-                    s = loader.loadSfx(fn)
+                for take in range(TAKES.get(name, 1)):
+                    s = self._loader.loadSfx(Filename.fromOsSpecific(wav_path(self._dir, name, take)))
                     if s is not None:
                         inst.append(s)
                 if inst:
                     self._sounds[name] = inst
                     self._rr[name] = 0
-            amb = self._sounds.get("ambient")
-            if amb:
-                amb[0].setLoop(True)
             self.enabled = bool(self._sounds)
         except Exception as e:
             print("[sound] audio unavailable, running silent:", e)
@@ -588,8 +700,11 @@ class Sound:
         if not inst:
             return
         try:
-            i = self._rr[name]
-            self._rr[name] = (i + 1) % len(inst)
+            i = 0
+            if len(inst) > 1:                    # any take but the last one
+                i = (self._rr[name] + random.randrange(1, len(inst))) % len(inst)
+                self._rr[name] = i
+                rate *= random.uniform(1.0 - VARY, 1.0 + VARY)
             s = inst[i]
             s.stop()
             s.setVolume(max(0.0, min(1.0, volume * self.master)))
@@ -612,11 +727,11 @@ class Sound:
                 pass
 
     def start_ambient(self):
+        self._ambient_on = True
         amb = self._sounds.get("ambient")
         if not amb:
             return
         try:
-            self._ambient_on = True
             s = amb[0]
             s.setLoop(True)
             self._apply_ambient_volume()

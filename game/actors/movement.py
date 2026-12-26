@@ -14,6 +14,7 @@ EMOTES = ("cheer", "sad")
 class Movement:
     def __init__(self, game):
         self.g = game
+        self.squeak_at = 0.0         # no shoe squeaks before this time
         self.spot = None             # best contact for the human right now (see best_contact)
 
     # ------------------------------------------------------------------ input
@@ -109,8 +110,10 @@ class Movement:
         old = Vec3(a.vel)
         a.vel += dv
         snd = self.g.sound
-        if snd and old.length() > 3.5 and a.vel.dot(old) < 0.2 * old.lengthSquared() and random.random() < 0.08:
-            snd.play("squeak", 0.35, random.uniform(0.9, 1.15))
+        if snd and old.length() > 2.6 and target_v.dot(old) < 0.0 and self.g.real_time > self.squeak_at:
+            self.squeak_at = self.g.real_time + random.uniform(0.35, 1.1)       # a hard turn: not every one squeaks
+            if random.random() < 0.6:
+                snd.play("squeak", random.uniform(0.10, 0.22) * (1.0 if a.side < 0 else 0.6))
         a.pos += a.vel * dt
 
     # ------------------------------------------------------------------ jump
@@ -144,7 +147,7 @@ class Movement:
                 a.z = 0.0
                 a.char.set_crouch(0.0)
                 self.g.fx.floor_ring(a.pos, (0.9, 0.95, 1.0, 0.45), 0.9, 0.35)
-                self.g.sfx("squeak", 0.35, 1.15)
+                self.g.sfx("step", 0.30, 1.1)
             return
         a.vz -= C.JUMP_G * dt
         a.z += a.vz * dt

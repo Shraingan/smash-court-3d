@@ -286,7 +286,7 @@ class Hitting:
         a.char.play(clip, C.AIR_SWING_SPEED if air else 1.0)
         a.char.clip_t = ready                   # the racket is up already: go on from there
         if air:
-            self.g.sfx("hover", 0.3)
+            self.g.sfx("swing", 0.5)
 
     @staticmethod
     def _new_swing(kind, clip, charging, aim, air=False):
@@ -647,6 +647,7 @@ class Hitting:
         human = a is g.player
         big = shot in C.SMASHES
         heavy = big and (charge >= 0.65 or speed >= 92.0)
+        near = 1.0 if a.side < 0 else 0.72      # strokes on the far side of the court are quieter
         g.last_charge = charge
         if big:
             a.stats["smash"] += 1
@@ -671,13 +672,13 @@ class Hitting:
             g.fx.burst(p, (1.0, 0.35, 0.15, 1), 2.1, 0.4)
             g.fx.burst(p, (1.0, 0.8, 0.4, 1), 1.35, 0.3, ring=False)
         if big:
-            g.sfx("smash", 1.0, 0.82 if heavy else 1.0)
+            g.sfx("smash", (1.0 if heavy else 0.8) * near, 0.93 if heavy else 1.04)
             if heavy:
-                g.sfx("cheer", 0.40)
+                g.sfx("ooh", 0.45)
         elif shot in ("drop", "net", "block"):
-            g.sfx("hit_light", 0.8)
+            g.sfx("hit_light", 0.6 * near)
         else:
-            g.sfx("hit", 0.9, random.uniform(0.95, 1.05))
+            g.sfx("hit", 0.8 * near, 1.08 if shot == "drive" else 1.0)
         kmh = int(speed * 3.6)
         if human:
             if heavy:

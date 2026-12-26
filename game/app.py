@@ -409,7 +409,7 @@ class Game(ShowBase):
         self.ui.show_hud()
         self._update_score_ui()
         self._setup_serve()
-        self.sfx("whistle", 0.7)
+        self.sfx("applause", 0.7)
 
     def on_escape(self):
         if self.state in PLAYING:
@@ -503,8 +503,10 @@ class Game(ShowBase):
             if a.dive is None and a.jump is None:
                 a.char.play("cheer" if a.team == winner else "sad")
         self.excite = 1.0 if won else 0.5
-        self.sfx("point" if won else "lose", 0.7)
-        self.sfx("cheer" if (won or self.rally > 8) else "groan", 0.8 if won else 0.5)
+        if won:
+            self.sfx("cheer", 0.8)
+        else:                                    # a long rally is applauded whoever wins it
+            self.sfx("applause" if self.rally > 8 else "groan", 0.6)
         for k in ("A", "B"):
             if k in self.ctls:
                 self.ctls[k].on_point(self.match.score["A"], self.match.score["P"], not won)
@@ -522,7 +524,7 @@ class Game(ShowBase):
             m.next_game()
             for a in self.athletes:
                 a.stamina = C.MAX_STAMINA
-            self.sfx("whistle", 0.7)
+            self.sfx("applause", 0.8)
         self._update_score_ui()
         self._setup_serve()
 
@@ -547,8 +549,8 @@ class Game(ShowBase):
         if ctl.difficulty == "自适应":
             stats["AI 最终水平"] = "%d%%" % int(30 + ctl.skill * 70)
         self.ui.show_end(w == "P", stats, self.start_match, self._enter_menu)
-        self.sfx("whistle", 0.8)
         self.sfx("cheer", 1.0)
+        self.sfx("applause", 0.9)
 
     def _update_score_ui(self):
         m = self.match
@@ -617,6 +619,8 @@ class Game(ShowBase):
             c.root.setH(a.heading)
             c.look_target = look
             c.update(dt, a.vel)
+            for key, speed in c.feet.landed:         # footfalls; the far side of the court is quieter
+                self.sfx("step", (0.34 if key == "J" else 0.07 + 0.030 * min(6.0, speed)) * (1.0 if a.side < 0 else 0.6))
 
     def _apply_view(self):
         """Switch cameras when the view setting or the game state calls for it."""

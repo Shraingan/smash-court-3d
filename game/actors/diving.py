@@ -101,7 +101,7 @@ class Diving:
         a.dive["push"] = self._power(a, d, clip) * C.DIVE_BURST
         a.vel = d * a.dive["push"]
         g.fx.floor_ring(a.pos, (0.35, 0.92, 0.85, 0.65), 1.1, 0.45)
-        g.sfx("squeak", 0.55, 0.88)
+        g.sfx("squeak", 0.35)
 
     def step(self, a, dt):
         g = self.g
@@ -114,6 +114,7 @@ class Diving:
         elif t < 0.52:
             if not d["slid"]:
                 d["slid"] = True
+                g.sfx("slide", 0.5)
                 g.fx.floor_ring(a.pos, (0.85, 0.90, 0.95, 0.45), 0.95, 0.45)
             a.vel = d["dir"] * (d["push"] * 0.64 * max(0.0, 1.0 - (t - 0.28) / 0.24) ** 1.5)
         else:
@@ -197,7 +198,7 @@ class Diving:
         g.fx.burst(p, (1, 1, 1, 0.9), 0.75, 0.22, ring=False)
         g.shake = 0.22 if human else 0.12
         g.excite = max(g.excite, 0.65)
-        g.sfx("hit", 0.95, 1.12)
-        g.sfx("cheer", 0.45)
+        g.sfx("hit", 0.75, 1.06)
+        g.sfx("ooh", 0.5)
         g.tag(a, {"P": "鱼跃救球！", "T": "队友鱼跃救球！"}.get(a.key, "电脑鱼跃救球！"),
               C.SHOT_COLORS["dive_lift"] if a.team == "P" else (0.48, 0.82, 1.0, 1), heavy=True, duration=1.0)
