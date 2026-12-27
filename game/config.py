@@ -64,7 +64,7 @@ SWING_VOLUME = {"clear": 0.34, "smash": 0.34, "jump_smash": 0.34, "bh_high": 0.3
 INPUT_BUFFER = 0.40          # a key pressed a little too early is kept this long
 SERVE_BUFFER = 0.80          # ... and during the own serve
 AIR_BUFFER = 0.25            # jump / dive pressed this long before landing
-SWING_RUN, CHARGE_RUN = 0.92, 0.72      # running speed during the backswing / while charging
+SWING_RUN, CHARGE_RUN = 0.95, 0.90      # running speed during the backswing / while charging
 
 # ---------------------------------------------------------------- movement
 RUN_SPEED = 5.4
@@ -79,7 +79,7 @@ JUMP_G = 9.81
 LAND_LAG = 0.14              # seconds of reduced speed after landing
 
 # position assist: small automatic adjusting steps toward the hitting spot (never against the keys)
-ASSIST = {"第三人称": dict(range=0.75, speed=1.7, blend=0.18, reach=0.0, lunge=2.9),
+ASSIST = {"第三人称": dict(range=0.75, speed=2.4, blend=0.18, reach=0.0, lunge=2.9),
           "第一人称": dict(range=1.55, speed=3.0, blend=0.42, reach=0.22, lunge=3.6)}
 AI_LUNGE = 2.7               # same final adjusting step for the computer players
 DOUBLES_ERRORS = 0.50        # doubles: share of their singles errors the opponents make (sets the balance)

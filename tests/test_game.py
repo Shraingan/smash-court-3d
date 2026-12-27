@@ -182,6 +182,48 @@ class Feel(unittest.TestCase):
         c = self.g.player.char.clip
         return c.name if c is not None else None
 
+    def test_charge_starts_and_shows_with_the_key(self):
+        """K held while still running: the charge fills at once, the ring shows it, and the smash gets it."""
+        g, a = self.g, self.g.player
+        self.incoming()
+        a.pos = a.pos + Vec3(-2.0, 0, 0)
+        self.down = {"k", "d"}
+        g.on_shot("smash")
+        self.step(2)
+        self.assertIsNotNone(a.intent)
+        self.assertIn(a.key, g.fx.charge_nodes)
+        self.step(30)
+        self.assertGreater((a.intent or a.pending)["charge"], 0.95)
+        self.down = set()                                       # let go: kept until the shuttle is there
+        a.pos = Vec3(g.movement.spot["stand"])
+        self.step(3)
+        self.assertGreater((a.intent or a.pending)["charge"], 0.95)
+        self.assertIn(a.key, g.fx.charge_nodes)
+
+    def test_held_smash_key_waits_for_the_next_shuttle(self):
+        g, a = self.g, self.g.player
+        self.down = {"k"}
+        g.on_shot("smash")
+        self.step(60)                                           # nothing to hit yet: no swing, no forgetting
+        self.assertIsNone(a.pending)
+        self.assertGreater(a.intent["charge"], 0.95)
+        self.incoming()
+        self.assertIsNotNone(self.step(200, self.played))
+        self.assertIn(g.last_shot, ("smash", "jump_smash"))
+
+    def test_nothing_brakes_a_held_direction_key(self):
+        """Running through the hitting spot: the legs keep their speed."""
+        from game import config as C
+        self.incoming()
+        g, a = self.g, self.g.player
+        while g.movement.spot["t"] - g.sim_time > 0.8:
+            g.taskMgr.step()
+        a.pos = a.pos + Vec3(-1.4, 0.1, 0)
+        self.down = {"d"}
+        self.step(9)
+        slow = min(self.step(1) and a.vel.length() for _ in range(18))
+        self.assertGreater(slow, 0.97 * C.RUN_SPEED)
+
     def test_early_press_is_an_intent_and_never_holds(self):
         self.incoming()
         self.g.on_shot("clear")

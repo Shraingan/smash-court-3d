@@ -1,5 +1,6 @@
 """Visual effects: ribbons (shuttle / racket trails), hit bursts, floor markers, popups."""
 import math
+import time
 from panda3d.core import (GeomVertexFormat, GeomVertexData, GeomVertexWriter, Geom, GeomTriangles, GeomNode,
                           NodePath, Vec3, TransparencyAttrib, ColorBlendAttrib, PNMImage, Texture, SamplerState)
 from ..models import primitives as M
@@ -166,7 +167,7 @@ class Effects:
         self.foot_rings[key] = r
         return r
 
-    def _arc(self, frac, r0=0.62, r1=0.74, segs=48):
+    def _arc(self, frac, r0=0.84, r1=1.04, segs=60):
         n = max(2, int(segs * frac) + 1)
         vdata = GeomVertexData("arc", GeomVertexFormat.getV3n3c4t2(), Geom.UHStatic)
         vw = GeomVertexWriter(vdata, "vertex"); cw = GeomVertexWriter(vdata, "color")
@@ -174,7 +175,7 @@ class Effects:
         for i in range(n):
             t = frac * i / (n - 1)
             ang = math.pi / 2 - t * 2 * math.pi
-            c = (1.0, 0.85 - 0.6 * t, 0.2 - 0.1 * t, 0.95)
+            c = (1.0, 0.22, 0.10, 1.0) if frac >= 0.999 else (1.0, 0.95 - 0.6 * t, 0.25 - 0.15 * t, 1.0)      # full: all red
             for r in (r0, r1):
                 vw.addData3(r * math.cos(ang), r * math.sin(ang), 0); cw.addData4(*c); nw.addData3(0, 0, 1)
         tris = GeomTriangles(Geom.UHStatic)
@@ -193,8 +194,8 @@ class Effects:
                 del self.charge_nodes[key]
             return
         if st is None:
-            bg = M.quad(1.5, 1.5, (0, 0, 0, 0.35), "cbg")
-            bg.reparentTo(self.render); bg.setTexture(self.ring_tex)
+            bg = self._arc(1.0)                     # the empty track: how much is still missing
+            bg.reparentTo(self.render); bg.setColor(0.03, 0.03, 0.08, 0.72)
             bg.setTransparency(TransparencyAttrib.MAlpha); bg.setDepthWrite(False); bg.setBin("fixed", 8)
             S.unlit(bg)
             glow = M.sprite(1, 1, (1.0, 0.6, 0.2, 1), "cglow")
@@ -215,6 +216,8 @@ class Effects:
         if feet_pos is not None:
             st["arc"].setPos(feet_pos.x, feet_pos.y, 0.015)
             st["bg"].setPos(feet_pos.x, feet_pos.y, 0.012)
+            beat = 1.0 + (0.05 * math.sin(time.perf_counter() * 16.0) if frac >= 0.999 else 0.0)       # full: it throbs
+            st["arc"].setScale(beat)
         if racket_pos is not None:
             st["glow"].setPos(racket_pos)
             pulse = 1.0 + 0.15 * math.sin(frac * 40)

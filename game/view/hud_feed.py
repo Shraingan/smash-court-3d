@@ -27,8 +27,13 @@ class HudFeed:
         self.hint_timer -= rdt
         shown = (shot, tuple(pend["aim"])) if shot is not None else None
         if self.hint_timer <= 0 or shown != self.shown:         # a key press shows in the same frame
-            self.hint_timer, self.shown = 0.12, shown
-            if shot is not None:
+            self.hint_timer, self.shown = 0.08, shown
+            load = pend["charge"] if pend is not None and pend["kind"] == "smash" and g.state == "rally" else 0.0
+            if load > 0.0:
+                bar = int(load * 10.0 + 0.001)
+                g.ui.set_shot_hint("杀球蓄力 " + "■" * bar + "□" * (10 - bar) + ("  满！" if load >= 0.999 else "  %d%%" % (load * 100))
+                                   + (" · " + shots.aim_text(pend["aim"]) if shot is not None else ""))
+            elif shot is not None:
                 g.ui.set_shot_hint(C.SHOT_NAMES[shot].rstrip("！") + " · " + shots.aim_text(pend["aim"])
                                    + ("  (可换键 · A/D/W/S 改落点)" if pend is a.intent else "  (A/D/W/S 改落点)"))
             else:
