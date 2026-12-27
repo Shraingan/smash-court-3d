@@ -1,6 +1,6 @@
 # AGENTS.md — 给接手开发的 AI Agent / 开发者
 
-极速羽球 3D（Smash Court）：Python 3.12 + Panda3D 1.10 的单机 3D 羽毛球游戏，所有模型、贴图、音效都由代码程序化生成，没有外部素材文件。
+极速羽球 3D（Smash Court）：Python 3.12 + Panda3D 1.10 的单机 3D 羽毛球游戏，所有模型、贴图都由代码程序化生成；音效大部分也是，只有击球和挥拍用真实录音（CC0，写在 `audio/samples.py` 里）。没有单独的素材文件。
 
 ## 运行与打包（Windows）
 - 环境：`.venv`（`py -3.12 -m venv .venv`，`pip install panda3d pyinstaller`）
@@ -24,14 +24,14 @@
 | `arena/` | `court.py` 地胶与球网、`architecture.py` 场馆、`crowd.py` 观众、`officials.py` 裁判与转播设施、`common.py` 公用函数 |
 | `view/` | `camera.py` 第三人称与菜单镜头、`first_person.py` 第一人称、`effects.py` 特效、`shaders.py` GLSL、`hud_feed.py` 把游戏状态送到界面 |
 | `ui/` | `theme.py` 配色文案、`textures.py`、`widgets.py`、`base.py`，以及 `menu.py` / `hud.py` / `minimap.py` / `tags.py` / `overlays.py` |
-| `audio/sound.py` | 程序化音效，缓存到 `%APPDATA%\SmashCourt3D\sounds` |
+| `audio/` | `sound.py` 生成并播放音效，缓存到 `%APPDATA%\SmashCourt3D\sounds`（改了合成就把 `VERSION` 加 1）；`samples.py` 击球和挥拍的真实录音，由 `tools/make_samples.py` 生成，不要手改 |
 
 依赖方向：`config` ← `sim` ← `actors` / `ai` ← `app`；`anim` 只依赖 `models`；`sim/rules.py`、`sim/shots.py`、`sim/physics.py` 不碰渲染。
 
 ### 动作系统要点
 - 每帧分层：击球动作或站姿 → 惯性过渡（保留原有速度，不会突然跳变）→ 步法与躯干 → 起跳层 → 视线 → IK。
 - `footwork.py`：脚踩地后世界坐标锁死，抬脚时按速度预测落点。不要再用正弦摆腿。跑动时脚收窄到髋下，髋转向移动方向；慢速横移为并步，快速为交叉步。
-- 挥拍先停在引拍姿势（`Clip.hold_at`），`hitting.py` 算出球到拍面的时间后再放开，并用 `reach_for` 让拍头对准球。
+- 按下击球键后球拍立刻架起、人照常跑，`hitting.py` 算出球到拍面的时间，到点才全速挥拍（只有按住 K 蓄力会停在引拍姿势 `Clip.hold_at`），并用 `reach_for` 让拍头对准球。
 - 起跳是独立动作：高度在 `Athlete.z`，腿部姿势由起跳层控制，任何高点球路都能在空中打。
 
 ## 测试
@@ -91,4 +91,4 @@
 ### 代码风格（两边保持一致）
 - 沿用现有写法：4 空格缩进，私有函数加下划线前缀，模块内常量全大写；注释可以中英混写，界面文字只用简体中文。
 - 不引入新的第三方依赖（目前只有 panda3d、pyinstaller）。确实需要时先在 PR 里说明，由用户决定。
-- 不新增外部素材文件，模型、贴图、音效继续用代码生成。
+- 不新增外部素材文件，模型、贴图继续用代码生成。音效也优先用代码生成；确实需要真实录音时先问用户，只用 CC0（公有领域）授权的，注明来源，并像 `audio/samples.py` 那样写进 Python 文件，不放单独的音频文件。

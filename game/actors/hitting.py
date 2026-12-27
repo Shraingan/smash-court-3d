@@ -9,6 +9,7 @@ A swing is a dict on athlete.pending:
     eta       seconds until then (None = the shuttle is not coming)
     fixed     the whip has begun: clip and meeting time stay as they are
     tries     frames in which the racket did not get to the shuttle; missed = it never will
+    heard     the racket has been heard cutting the air
     due       this is the frame of contact: the shuttle is drawn on the strings, the next step() plays it
     air       practice swing: there was no shuttle to hit
 
@@ -23,6 +24,7 @@ from panda3d.core import Vec3
 from .. import config as C
 from ..anim.character import measure_contact_offsets
 from ..anim.clips import CLIPS
+from ..audio.sound import SWING_LEAD
 from ..sim import physics as PH
 from ..sim import shots
 
@@ -285,12 +287,10 @@ class Hitting:
         ready = 0.0 if air else a.char.prepared(clip)
         a.char.play(clip, C.AIR_SWING_SPEED if air else 1.0)
         a.char.clip_t = ready                   # the racket is up already: go on from there
-        if air:
-            self.g.sfx("swing", 0.5)
 
     @staticmethod
     def _new_swing(kind, clip, charging, aim, air=False):
-        return dict(kind=kind, clip=clip, charging=charging, charge=0.0, t_charge=0.0, late=False, t=0.0, eta=None,
+        return dict(kind=kind, clip=clip, charging=charging, charge=0.0, t_charge=0.0, late=False, t=0.0, eta=None, heard=False,
                     fixed=False, shot=None, due=False, tries=0, missed=False, aim=aim, total=0.0, air=air)
 
     def _too_tired(self):
@@ -467,6 +467,7 @@ class Hitting:
             pend["eta"] = None
         if self._flow(a, pend, dt):
             return
+        self._whoosh(a, pend)
         if near:
             self._step_in(a, pend, dt)
         if pend["due"]:
@@ -475,6 +476,21 @@ class Hitting:
             self.cancel(a)                      # the swing went through without a shuttle
         elif not human and not near and pend["total"] > C.SWING_WAIT:
             self.cancel(a)
+
+    def _whoosh(self, a, pend):
+        """The racket is heard cutting the air, loudest just before it meets the shuttle."""
+        c = a.char
+        if pend["heard"] or c.clip is None or c.holding or c.clip_t >= c.clip.contact:
+            return
+        left = pend["eta"] if pend["eta"] is not None else (c.clip.contact - c.clip_t) / max(0.1, c.clip_speed)
+        if left > SWING_LEAD * C.TIME_SCALE:
+            return
+        pend["heard"] = True
+        near = 1.0 if a.side < 0 else 0.6
+        if pend["kind"] == "smash":
+            self.g.sfx("swing_big", (0.40 + 0.12 * pend["charge"]) * near, 0.96 + 0.08 * pend["charge"])
+        else:
+            self.g.sfx("swing", (0.42 if pend["air"] else C.SWING_VOLUME[pend["clip"]]) * near)
 
     def _aim_swing(self, a, pend, dt):
         """Decide when and with which stroke racket and shuttle meet.  Returns whether they can."""
@@ -647,7 +663,7 @@ class Hitting:
         human = a is g.player
         big = shot in C.SMASHES
         heavy = big and (charge >= 0.65 or speed >= 92.0)
-        near = 1.0 if a.side < 0 else 0.72      # strokes on the far side of the court are quieter
+        near = 1.0 if a.side < 0 else 0.80      # strokes on the far side of the court are quieter
         g.last_charge = charge
         if big:
             a.stats["smash"] += 1
@@ -672,13 +688,17 @@ class Hitting:
             g.fx.burst(p, (1.0, 0.35, 0.15, 1), 2.1, 0.4)
             g.fx.burst(p, (1.0, 0.8, 0.4, 1), 1.35, 0.3, ring=False)
         if big:
-            g.sfx("smash", (1.0 if heavy else 0.8) * near, 0.93 if heavy else 1.04)
+            if heavy:
+                g.sfx("smash_heavy", near)
+            else:
+                g.sfx("smash", 0.95 * near, 1.03)
+                g.sfx("power", (0.42 + 0.23 * charge) * near, 1.06)
             if heavy:
                 g.sfx("ooh", 0.45)
         elif shot in ("drop", "net", "block"):
-            g.sfx("hit_light", 0.6 * near)
+            g.sfx("hit_light", 0.80 * near)
         else:
-            g.sfx("hit", 0.8 * near, 1.08 if shot == "drive" else 1.0)
+            g.sfx("hit", 0.92 * near, 1.05 if shot == "drive" else 1.0)
         kmh = int(speed * 3.6)
         if human:
             if heavy:
@@ -758,6 +778,6 @@ class Hitting:
         a.stamina = max(0.0, a.stamina - C.COST[shot])
         g.state = "rally"
         g.flight.launch(a, shot, p, PH.solve_shot(shot, (p.x, p.y, p.z), (tx, ty)), serve=True)
-        g.sfx("serve", 0.8)
+        g.sfx("serve", 0.95)
         if a.team == "P":
             g.tag(a, C.SHOT_NAMES[shot], (0.9, 0.96, 1, 1), duration=0.72)

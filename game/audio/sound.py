@@ -1,10 +1,11 @@
-"""Procedurally generated sound effects, modelled on what is heard in a real badminton hall.
+"""Sound effects of a badminton match.
 
-Everything is synthesised with the Python standard library only (no numpy, no assets), written once as
-32 kHz / mono / 16-bit WAV files into a cache directory, and then loaded through Panda3D's loader.
+Strokes and racket swings are built from real recordings (samples.py), everything else is synthesised.  It is done with
+the Python standard library only (no numpy), written once as 32 kHz / mono / 16-bit WAV files into a cache directory, and then loaded through Panda3D's loader.
 
 How the realism is made:
-    * impacts are a burst of noise plus many heavily damped, inharmonic modes that die within a few
+    * strokes are two or three recordings on top of each other, answered by the arena as on television;
+    * other impacts are a burst of noise plus many heavily damped, inharmonic modes that die within a few
       milliseconds.  A steady sine would be heard as a beep, so nothing rings;
     * every impact carries the first echoes and the short tail of the hall;
     * the crowd is made of single claps and single voices, never of one looped texture;
@@ -25,15 +26,18 @@ import threading
 import wave
 from array import array
 
-VERSION = 3
+from . import samples
+
+VERSION = 12
 SR = 32000
 TWO_PI = 2.0 * math.pi
 
 # takes of each sound
-TAKES = {"hit": 5, "hit_light": 5, "smash": 4, "serve": 2, "net": 2, "land": 2, "swing": 4, "squeak": 6, "step": 5,
+TAKES = {"hit": 5, "hit_light": 5, "smash": 4, "smash_heavy": 4, "power": 3, "serve": 2, "net": 2, "land": 2, "swing": 5, "swing_big": 4, "squeak": 6, "step": 5,
          "slide": 2, "cheer": 2, "applause": 2, "ooh": 2, "groan": 2}
 VARY = 0.035              # natural sounds: random change of the playing speed
-AMBIENT_VOLUME = 0.40     # relative playback volume of the ambient loop
+SWING_LEAD = 0.095        # s from the start of a swing sound to its loudest moment: just before the shuttle is hit
+AMBIENT_VOLUME = 0.26     # relative playback volume of the ambient loop
 
 
 # ---------------------------------------------------------------------------
@@ -174,7 +178,12 @@ def _write_wav(path, pcm):
         w.writeframes(pcm.tobytes())
     finally:
         w.close()
-    os.replace(tmp, path)
+    try:
+        os.replace(tmp, path)
+    except PermissionError:                 # a second copy of the game has just written the same sound
+        os.remove(tmp)
+        if not os.path.exists(path):
+            raise
 
 
 # ---------------------------------------------------------------------------
@@ -258,7 +267,9 @@ _ECHOES = ((0.0113, 0.30), (0.0171, 0.24), (0.0237, 0.26), (0.0319, 0.17), (0.04
 
 
 def _hall(x, rng, wet, tail=0.16, dark=2600.0):
-    """Impact x as heard in the hall: first echoes from floor, walls and stands, then a short diffuse tail."""
+    """Impact x as heard in the hall: first echoes from floor, walls and stands, then a short diffuse tail.
+    Only for impacts: the tail starts at once with the energy of all of x.  Under a long sound (the crowd) that is a
+    bang at the beginning, use _distant() there."""
     n = len(x)
     soft = _lowpass(x, dark)
     out = list(x)
@@ -306,63 +317,138 @@ def _sweep(x, centre, q):
 # Racket, shuttle, shoes
 # ---------------------------------------------------------------------------
 
-# string bed (about 1 kHz upwards), frame and shaft: gone after some milliseconds, the cork sits below
-_STRINGS = ((1080, .0065, .55), (1530, .0055, .42), (2190, .0045, .40), (2870, .0036, .30), (3720, .0028, .24),
-            (4850, .0020, .18), (6300, .0014, .12))
+# Strokes and swings are real recordings (samples.py).  Here they only get what a microphone at a big match adds:
+# two of them on top of each other for a full first 15 ms, a firm level, and the answer of the arena, which on
+# television stays about 19 dB below the stroke for a fifth of a second.  Without it a hit sounds small and electronic.
+_NEAR = ("hit_a", "hit_b")                              # recorded in a room, the most like a match
+_CLOSE = ("hit_c", "hit_d", "hit_e", "hit_f")           # close to the racket, bright
+_SWINGS = ("swing_a", "swing_b", "swing_c", "swing_d", "swing_e", "swing_f", "swing_g")
+
+
+def _play(x, rate, n=None):
+    """Recording x played faster or slower, as n samples."""
+    m = int((len(x) - 1) / rate)
+    out = _zeros(m if n is None else n)
+    for i in range(min(m, len(out))):
+        p = i * rate
+        k = int(p)
+        out[i] = x[k] + (x[k + 1] - x[k]) * (p - k)
+    return out
+
+
+def _arena(x, rng, level, tail, dark=3400.0):
+    """The stroke x in the arena.  level: how far the reverberation starts below the stroke (dB), tail: its decay (s).
+    It consists of hundreds of echoes of the stroke itself, sparse at first, then dense and ever duller."""
+    n, sr = len(x), SR
+    core = x[:_n(0.012)]
+    m = len(core)
+    for i in range(m // 2):
+        core[m - 1 - i] *= i / (m // 2)
+    early = bright = _highpass(_lowpass(core, 6500), 180)
+    dull = _dull(core, dark, 2)
+    top = max(sum(v * v for v in x[i:i + 32]) for i in range(0, _n(0.004), 32)) / 32.0
+    count = 420
+    g0 = 10.0 ** (level / 20.0) * math.sqrt(top * tail * 2.2 * sr / count)
+    dull, bright = [[v / math.sqrt(sum(w * w for w in e) + 1e-12) for v in e] for e in (dull, bright)]      # equally loud
+    out = list(x)
+    for t, g in ((0.0085, 0.24), (0.0122, 0.20), (0.0187, 0.17), (0.0263, 0.12)):       # floor, umpire's chair, boards
+        _add(out, early, g * rng.uniform(0.8, 1.2), _n(t * rng.uniform(0.92, 1.08)))
+    for k in range(count):
+        t = 0.014 + tail * 2.6 * (k + rng.random()) / count                 # evenly spread: piled up they are a second hit
+        _add(out, dull if t > 0.05 else bright, g0 * math.exp(-t / tail) * rng.choice((-1.0, 1.0)) * rng.uniform(0.7, 1.3), _n(t))
+    return out
+
+
+def _snap(x, drive):
+    """Limiter of the broadcast: rounds the tip off so that the stroke behind it is heard."""
+    k = drive / max(abs(v) for v in x)
+    t = math.tanh
+    return [t(v * k) for v in x]
+
+
+def _only_hit(x, until, fade=0.008):
+    """What follows the stroke on the recording (rattles, a second touch) is taken away: the arena takes over there."""
+    k, g = math.exp(-1.0 / (fade * SR)), 1.0
+    for i in range(_n(until), len(x)):
+        g *= k
+        x[i] *= g
+    return x
+
+
+def _layers(n, rng, first, second, under=0.5, rate=1.0, body=0.0):
+    """Two recordings hit at the same moment, plus the deep part of a full stroke."""
+    x = _play(samples.take(first), rate * rng.uniform(0.97, 1.03), n)
+    _add(x, _play(samples.take(second), rate * rng.uniform(0.94, 1.04)), under, _n(rng.uniform(0.0, 0.0012)))
+    if body:
+        _add(x, _dull(_play(samples.take("body"), rate * rng.uniform(0.92, 1.0)), 1300.0, 2), body)
+    return _only_hit(_highpass(x, 90), 0.016)
 
 
 def gen_hit(rng):
-    """Clear, lift, drive: a dry, full 'pock'."""
+    """Clear, lift, drive."""
     n = _n(0.42)
-    raw = _noise(n, rng)
-    x = _mul(_bandpass(raw, 1900 * rng.uniform(0.9, 1.1), 0.5), _decay(n, 0.0050, 0.0004), 1.5)
-    _add(x, _mul(_highpass(raw, 4200), _decay(n, 0.0016, 0.0002)), 0.45)
-    _add(x, _modes(n, rng, _STRINGS), 0.75)
-    _add(x, _modes(n, rng, ((330, .0085, .5), (610, .0070, .4))), 0.8)
-    return _finalize(_hall(_lowpass(x, 7000), rng, 0.42), fade_in=0.0004, fade_out=0.05)
+    x = _layers(n, rng, rng.choice(_NEAR), rng.choice(_CLOSE), 0.50, body=0.60)
+    return _finalize(_arena(_snap(x, 1.9), rng, -15.0, 0.13), -1.0, fade_in=0.0002, fade_out=0.12)
 
 
 def gen_hit_light(rng):
-    """Net shot, drop, block: the shuttle only touches the strings."""
-    n = _n(0.26)
-    raw = _noise(n, rng)
-    x = _mul(_bandpass(raw, 1500 * rng.uniform(0.9, 1.1), 0.6), _decay(n, 0.0034, 0.0008), 1.2)
-    _add(x, _modes(n, rng, _STRINGS[:4], attack=0.0009), 0.60)
-    _add(x, _modes(n, rng, ((420, .0070, .5), (760, .0050, .35)), attack=0.0009), 0.9)
-    return _finalize(_hall(_dull(x, 4200, 2), rng, 0.28), fade_in=0.0006, fade_out=0.04)
+    """Net shot, drop, block: the same strings, only touched."""
+    n = _n(0.28)
+    x = _layers(n, rng, rng.choice(_NEAR), rng.choice(_CLOSE), 0.35, 0.95, 0.35)
+    return _finalize(_arena(_snap(_lowpass(x, 4800), 1.5), rng, -17.0, 0.10), -2.0, fade_in=0.0003, fade_out=0.08)
 
 
 def gen_smash(rng):
-    """The shuttle is crushed on the strings: a whip crack with weight below, answered by the whole hall."""
-    n = _n(0.75)
-    raw = _noise(n, rng)
-    x = _mul(_highpass(raw, 2600), _decay(n, 0.0030, 0.0002), 1.3)
-    _add(x, _mul(_bandpass(raw, 1500 * rng.uniform(0.92, 1.08), 0.45), _decay(n, 0.0075, 0.0003)), 2.3)
-    _add(x, _modes(n, rng, _STRINGS), 0.8)
-    _add(x, _modes(n, rng, ((195, .010, .45), (310, .009, .5), (560, .007, .5), (840, .006, .45))), 0.8)
-    t = math.tanh
-    x = [t(v * 1.9) for v in x]
-    return _finalize(_hall(_lowpass(x, 8000), rng, 0.50, 0.17, 2800.0), fade_in=0.0003, fade_out=0.10)
+    """Everything at once and hard into the limiter; the whole arena answers."""
+    n = _n(0.70)
+    x = _layers(n, rng, rng.choice(_NEAR), rng.choice(_CLOSE), 0.70, 0.96, 0.85)
+    return _finalize(_arena(_snap(x, 2.0), rng, -13.0, 0.18, 3000.0), -1.2, fade_in=0.0002, fade_out=0.20)
 
 
 def gen_serve(rng):
-    n = _n(0.30)
-    raw = _noise(n, rng)
-    x = _mul(_bandpass(raw, 1600, 0.6), _decay(n, 0.0042, 0.0006), 1.3)
-    _add(x, _modes(n, rng, _STRINGS[:5], attack=0.0006), 0.65)
-    _add(x, _modes(n, rng, ((380, .0080, .5), (690, .0060, .4))), 0.8)
-    return _finalize(_hall(_dull(x, 5500, 2), rng, 0.35), fade_in=0.0005, fade_out=0.04)
+    n = _n(0.34)
+    x = _layers(n, rng, rng.choice(_NEAR), rng.choice(_CLOSE), 0.40, 0.97, 0.5)
+    return _finalize(_arena(_snap(_lowpass(x, 6000), 1.6), rng, -16.5, 0.12), -1.5, fade_in=0.0003, fade_out=0.10)
+
+
+def gen_power(rng):
+    """Lies under every smash: a full stroke at half speed, only its deep part.  That is the punch in the chest."""
+    n = _n(0.45)
+    x = _dull(_play(samples.take("body"), rng.uniform(0.50, 0.58), n), 900.0, 2)
+    x = _zeros(_n(0.008)) + _snap(_only_hit(_highpass(x, 60), 0.055, 0.022), 3.6)         # behind the crack, not on top of it: no clipping
+    return _finalize(_arena(x, rng, -14.0, 0.12, 900.0), -3.0, fade_in=0.003, fade_out=0.15)
+
+
+def gen_smash_heavy(rng):
+    """Charged smash: crack and punch through one limiter, as loud and dense as a sound can get without clipping."""
+    crack, punch = gen_smash(rng), gen_power(rng)
+    x = [v / 32768.0 for v in crack] + _zeros(_n(0.05))
+    _add(x, [v / 32768.0 for v in punch], 0.95)
+    return _finalize(_snap(x, 1.7), -0.3, fade_in=0.0002, fade_out=0.10)
+
+
+def _swish(name, rate, low):
+    """A racket swing, its loudest moment SWING_LEAD after the start whatever the playing speed."""
+    x = _play(samples.take(name), rate)
+    x = _highpass(_highpass(x, low), low)
+    w = _n(0.012)
+    peak = max(range(0, len(x) - w, w // 4), key=lambda i: sum(v * v for v in x[i:i + w])) + w // 2
+    skip = peak - _n(SWING_LEAD)
+    return x[skip:] if skip >= 0 else _zeros(-skip) + x
 
 
 def gen_swing(rng):
-    """Racket cutting the air."""
-    n = _n(rng.uniform(0.17, 0.22))
-    peak, top = rng.uniform(0.52, 0.62), rng.uniform(1500, 2000)
-    x = _sweep(_noise(n, rng), lambda u: 380.0 + top * math.exp(-((u - peak) / 0.17) ** 2), 1.5)
-    for i in range(n):
-        u = i / n
-        x[i] *= math.exp(-((u - peak) / 0.19) ** 2)
-    return _finalize(_dull(x, 2800, 2), fade_in=0.02, fade_out=0.03)
+    """Ordinary stroke."""
+    return _finalize(_swish(rng.choice(_SWINGS), rng.uniform(1.10, 1.25), 130.0), fade_in=0.015, fade_out=0.04)
+
+
+def gen_swing_big(rng):
+    """Full smash swing: two swings in one, faster and with more air."""
+    a, b = rng.sample(_SWINGS, 2)
+    x, y = _swish(a, rng.uniform(1.18, 1.30), 110.0), _swish(b, rng.uniform(1.45, 1.6), 200.0)
+    x += _zeros(max(0, len(y) - len(x)))
+    _add(x, y, 0.6)
+    return _finalize(_snap(x, 1.6), -1.5, fade_in=0.012, fade_out=0.05)
 
 
 def gen_net(rng):
@@ -451,13 +537,14 @@ def _claps(n, rng, env, count):
         kinds.append((k, _lowpass(k, 1700)))
     x = _zeros(n)
     dur = n / SR
-    people = [(rng.uniform(0.0, 0.3), rng.uniform(0.17, 0.29), rng.choice(kinds), rng.random() ** 3) for _ in range(count)]
+    people = [(rng.uniform(0.0, 0.3), rng.uniform(0.17, 0.29), rng.choice(kinds), 0.5 * rng.random() ** 2)
+              for _ in range(count)]                # nobody claps right next to the ear: that would be a bang
     for start, beat, (near, far), dist in people:       # everybody claps in a rhythm of his own
         t = start
         while t < dur - 0.04:
             e = env(t)
             if rng.random() < e * 1.3:
-                _add(x, near if dist > 0.45 else far, (0.10 + dist) * (0.4 + 0.6 * e) * rng.uniform(0.7, 1.1), _n(t))
+                _add(x, near if dist > 0.30 else far, (0.10 + dist) * (0.4 + 0.6 * e) * rng.uniform(0.7, 1.1), _n(t))
             t += beat * rng.uniform(0.90, 1.10)
     return x
 
@@ -488,11 +575,29 @@ def _voices(x, rng, tables, count, names, span, dur, pitch, glide, env, level):
 
 
 def _burst(up, hold, down):
+    """Swells, holds, fades.  A crowd needs a good part of a second to rise: anything faster is an explosion."""
     def env(t):
         if t < up:
-            return (t / up) ** 1.5
+            return 0.5 - 0.5 * math.cos(math.pi * t / up)
         return 1.0 if t < hold else max(0.0, 1.0 - (t - hold) / down) ** 1.7
     return env
+
+
+def _distant(x, rng, dark, level_db, fade_out):
+    """The crowd as heard from the court: dark, blurred by the hall, and levelled by loudness instead of peak, so that
+    it stays behind the sound of the rackets.  level_db: RMS of its loudest tenth of a second."""
+    x = _dull(x, dark, 2)
+    soft = _lowpass(x, 1600.0)
+    for k in range(14):                                 # late echoes, they follow the swell of the sound itself
+        t = 0.02 + 0.40 * (k + rng.random()) / 14
+        _add(x, soft, 0.30 * math.exp(-t / 0.16) * rng.choice((-1.0, 1.0)), _n(t))
+    x = _highpass(x, 140)
+    w = _n(0.1)
+    top = max(sum(v * v for v in x[i:i + w]) / w for i in range(0, max(1, len(x) - w), w // 2))
+    g = 10.0 ** (level_db / 20.0) / math.sqrt(top + 1e-12)
+    peak = 0.45                                         # single shouts and claps are rounded off
+    x = [peak * math.tanh(v * g / peak) for v in x]
+    return _finalize(x, 20.0 * math.log10(max(abs(v) for v in x)), fade_in=0.30, fade_out=fade_out)     # single voices start fast: all rise together
 
 
 _OPEN = ((620, 1.3, 1.0), (1080, 1.8, 0.75), (2500, 2.0, 0.22))
@@ -502,39 +607,39 @@ _ROUND = ((430, 1.5, 1.0), (820, 2.0, 0.55), (2300, 2.0, 0.08))
 def gen_cheer(rng, tables):
     """Point won: a shout goes up and turns into applause."""
     n = _n(3.0)
-    shout, clap = _burst(0.16, 0.65, 1.5), _burst(0.55, 1.3, 1.65)
+    shout, clap = _burst(0.60, 0.95, 1.7), _burst(1.0, 1.5, 1.45)
     x = _roar(n, rng, shout, _OPEN)
-    _voices(x, rng, tables, 46, ("ah", "ah", "eh", "oh"), (0.0, 0.5), (0.45, 1.1), (150, 235), (0.85, 1.25), shout, 0.085)
+    _voices(x, rng, tables, 46, ("ah", "ah", "eh", "oh"), (0.05, 0.9), (0.45, 1.1), (140, 205), (0.88, 1.15), shout, 0.070)
     x = _dull(x, 3200, 2)
     _add(x, _claps(n, rng, clap, 90), 0.62)
-    return _finalize(_hall(_dull(x, 5000, 2), rng, 0.30, 0.3), fade_in=0.01, fade_out=0.15)
+    return _distant(x, rng, 2600, -23.0, 0.25)
 
 
 def gen_applause(rng, tables):
     n = _n(3.2)
-    x = _claps(n, rng, _burst(0.45, 1.5, 1.7), 105)
-    _add(x, _dull(_roar(n, rng, _burst(0.4, 1.0, 1.6), _OPEN), 2600, 2), 0.18)
-    return _finalize(_hall(_dull(x, 5000, 2), rng, 0.30, 0.3), fade_in=0.01, fade_out=0.15)
+    x = _claps(n, rng, _burst(0.90, 1.6, 1.6), 105)
+    _add(x, _dull(_roar(n, rng, _burst(0.8, 1.2, 1.6), _OPEN), 2000, 2), 0.18)
+    return _distant(x, rng, 3000, -25.0, 0.25)
 
 
 def gen_ooh(rng, tables):
     """A heavy smash or a dive: the stands gasp."""
     n = _n(1.25)
-    env = _burst(0.14, 0.38, 0.85)
+    env = _burst(0.42, 0.52, 0.80)
     x = _roar(n, rng, env, _ROUND)
     _voices(x, rng, tables, 34, ("oh", "oh", "oo"), (0.0, 0.16), (0.5, 1.0), (125, 195), (1.02, 1.22), env, 0.10)
-    return _finalize(_hall(_dull(x, 2000), rng, 0.30, 0.3, 1800.0), fade_in=0.02, fade_out=0.15)
+    return _distant(x, rng, 1700, -22.0, 0.20)
 
 
 def gen_groan(rng, tables):
     """Point lost: a disappointed, falling 'ohh' and a little polite clapping."""
     n = _n(2.0)
-    env = _burst(0.18, 0.45, 1.1)
+    env = _burst(0.45, 0.65, 1.15)
     x = _roar(n, rng, env, _ROUND)
     _voices(x, rng, tables, 38, ("oh", "oh", "oo", "ah"), (0.0, 0.22), (0.6, 1.2), (120, 190), (0.68, 0.84), env, 0.10)
     x = _dull(x, 1900)
     _add(x, _claps(n, rng, _burst(0.9, 1.2, 0.8), 14), 0.30)
-    return _finalize(_hall(x, rng, 0.30, 0.3, 1800.0), fade_in=0.02, fade_out=0.2)
+    return _distant(x, rng, 1700, -23.0, 0.25)
 
 
 def gen_ambient(rng, tables):
@@ -576,7 +681,7 @@ def gen_click(rng):
     n = _n(0.05)
     x = _mul(_bandpass(_noise(n, rng), 2100, 0.9), _decay(n, 0.0020, 0.0004), 1.0)
     _add(x, _modes(n, rng, ((620, .006, .6), (1350, .004, .4)), 0.0), 0.8)
-    return _finalize(x, peak_db=-7.0, fade_in=0.0005, fade_out=0.01)
+    return _finalize(x, peak_db=-15.0, fade_in=0.0005, fade_out=0.01)
 
 
 def gen_hover(rng):
@@ -595,6 +700,7 @@ def gen_error(rng):
 
 
 _SIMPLE = {"hit_light": gen_hit_light, "hit": gen_hit, "smash": gen_smash, "serve": gen_serve, "swing": gen_swing,
+           "swing_big": gen_swing_big, "power": gen_power, "smash_heavy": gen_smash_heavy,
            "net": gen_net, "land": gen_land, "step": gen_step, "squeak": gen_squeak, "slide": gen_slide,
            "click": gen_click, "hover": gen_hover, "error": gen_error}
 _CROWD = {"cheer": gen_cheer, "applause": gen_applause, "ooh": gen_ooh, "groan": gen_groan, "ambient": gen_ambient}

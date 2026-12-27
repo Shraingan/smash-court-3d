@@ -1,4 +1,5 @@
 """Headless checks.  Run from the project root:  python -m unittest discover -s tests -v"""
+import math
 import os
 import random
 import sys
@@ -468,6 +469,21 @@ class Contact(unittest.TestCase):
             del g.flight.launch
         return None
 
+    def test_swing_is_heard_just_before_the_hit(self):
+        g = self.g
+        for kind, swing, hit in (("clear", "swing", "hit"), ("smash", "swing_big", "smash"), ("drop", "swing", "hit_light")):
+            with self.subTest(kind=kind):
+                heard = []
+                g.sfx = lambda name, volume=1.0, rate=1.0: heard.append((name, g.sim_time))
+                try:
+                    self.assertIsNotNone(self.play(kind), "not hit")
+                finally:
+                    del g.sfx
+                names = [n for n, _ in heard]
+                self.assertEqual(names.count(swing), 1)
+                gap = heard[names.index(hit)][1] - heard[names.index(swing)][1]
+                self.assertTrue(0.03 < gap < 0.13, gap)
+
     def test_racket_goes_through_the_shuttle(self):
         for kind, shot in (("clear", {}), ("smash", {}), ("drop", {}),
                            ("drive", dict(shot="drive", target=(0.6, -5.0), start=(0, 3.0, 1.5))),
@@ -533,6 +549,96 @@ class Contact(unittest.TestCase):
             self.assertIsNone(c.clip)
         finally:
             c.set_air(None)
+
+
+class Audio(unittest.TestCase):
+    def test_start_of_a_match_is_quiet(self):
+        """Nothing loud or sudden when the start button is pressed."""
+        g, played = game(), []
+        g.sfx, old = (lambda name, volume=1.0, rate=1.0: played.append((name, volume))), g.__dict__.get("sfx")
+        try:
+            g.start_match()
+        finally:
+            del g.sfx
+            if old is not None:
+                g.sfx = old
+        self.assertTrue(played)
+        from game.audio import sound as S
+        rng = random.Random(42)
+        tables = {k: S._vowel_table(v, rng) for k, v in S._VOWELS.items()}
+        for name, volume in played:                 # what really comes out of the loudspeaker
+            x = [v / 32768.0 * volume for v in (S._CROWD[name](random.Random(5), tables) if name in S._CROWD
+                                                else S._SIMPLE[name](random.Random(5)))]
+            w = S.SR // 10
+            parts = [(sum(v * v for v in x[i:i + w]) / w) ** 0.5 for i in range(0, max(1, len(x) - w), w)]
+            self.assertLess(parts[0], 0.01, name)
+            self.assertLess(max(parts), 0.045, name)
+            self.assertLess(max(map(abs, x)), 0.25, name)
+
+    def test_crowd_swells_and_stays_behind_the_rackets(self):
+        """No bang at the beginning, never louder than quiet background, no stacked clipping at the end of a match."""
+        from game.audio import sound as S
+        rng = random.Random(42)
+        tables = {k: S._vowel_table(v, rng) for k, v in S._VOWELS.items()}
+
+        def rms(x):
+            return (sum(v * v for v in x) / len(x)) ** 0.5
+        for gen in (S.gen_cheer, S.gen_applause, S.gen_ooh, S.gen_groan):
+            with self.subTest(gen=gen.__name__):
+                x = [v / 32768.0 for v in gen(random.Random(5), tables)]
+                w = S.SR // 10
+                parts = [rms(x[i:i + w]) for i in range(0, len(x) - w, w)]
+                self.assertLess(parts[0], 0.25 * max(parts))
+                self.assertGreater(parts.index(max(parts)), 1)
+                self.assertLess(max(parts), 0.10)
+                self.assertLess(max(map(abs, x)), 0.46)
+
+    def test_strokes_sound_like_a_broadcast(self):
+        """Measured at the All England: up at once, full for some 15 ms, then the arena answers about 19 dB below."""
+        from game.audio import sound as S
+        ms = S.SR // 1000
+
+        def level(x, a, b):
+            return 10.0 * math.log10(sum(v * v for v in x[a * ms:b * ms]) / (b - a) + 1e-9)
+        for gen in (S.gen_hit, S.gen_smash, S.gen_serve):
+            for seed in range(5):
+                with self.subTest(gen=gen.__name__, seed=seed):
+                    x = [v / 32768.0 for v in gen(random.Random(seed))]
+                    e = [level(x, i, i + 1) for i in range(30)]
+                    self.assertGreater(max(e[:2]), max(e) - 4.0)
+                    self.assertLess(max(level(x, i, i + 4) for i in range(24, 120, 2)) - level(x, 0, 4), -6.0)      # one hit, not two
+                    top = level(x, 0, 3)
+                    self.assertTrue(-14.0 < level(x, 4, 12) - top < -0.3, level(x, 4, 12) - top)
+                    self.assertTrue(-26.0 < level(x, 40, 120) - top < -9.0, level(x, 40, 120) - top)
+                    self.assertLess(level(x, 250, 280) - top, -20.0)
+
+    def test_swing_is_a_deep_whoosh(self):
+        """No hiss: most of it below 1.2 kHz, loudest when the shuttle is about to be hit."""
+        from game.audio import sound as S
+        w = S.SR // 50
+        for gen in (S.gen_swing, S.gen_swing_big):
+            for seed in range(5):
+                with self.subTest(gen=gen.__name__, seed=seed):
+                    x = [float(v) for v in gen(random.Random(seed))]
+                    low = S._lowpass(S._lowpass(x, 1200), 1200)
+                    self.assertGreater(sum(v * v for v in low) / sum(v * v for v in x), 0.4)
+                    parts = [sum(v * v for v in x[i:i + w]) for i in range(0, len(x) - w, w // 2)]
+                    self.assertAlmostEqual((parts.index(max(parts)) + 1) * 0.01, S.SWING_LEAD, delta=0.035)
+
+    def test_smash_has_weight(self):
+        """A smash has a deep layer that a clear lacks, a charged one is the heaviest of all, and nothing clips."""
+        from game.audio import sound as S
+
+        def deep(x):
+            return sum(v * v for v in S._lowpass(S._lowpass(x, 350), 350))
+        for seed in range(3):
+            hit, smash, power, heavy = ([v / 32768.0 for v in gen(random.Random(seed))]
+                                        for gen in (S.gen_hit, S.gen_smash, S.gen_power, S.gen_smash_heavy))
+            both = [0.95 * a + 0.57 * b for a, b in zip(smash, power)]
+            self.assertLess(max(map(abs, both)), 1.2)
+            self.assertLess(max(map(abs, heavy)), 1.0)
+            self.assertGreater(deep(both), 2.0 * deep(hit))
+            self.assertGreater(deep(heavy), 4.0 * deep(hit))
 
 
 class Partner(unittest.TestCase):
