@@ -44,6 +44,22 @@ class Rules(unittest.TestCase):
         got = {k: shots.resolve(k, 2.9, -4.0, 100, airborne=True) for k in shots.KEYS}
         self.assertEqual(got, dict(clear="clear", drive="flat_clear", drop="drop", smash="jump_smash"))
 
+    def test_stamina_lasts_for_a_long_attack(self):
+        """Full jump smashes one after the other, own stroke every 2.3 s: how many until there is no strength left?"""
+        from game import config as C
+
+        def smashes(sprint):
+            left, n = C.MAX_STAMINA, 0
+            need = C.JUMP_COST + C.COST["jump_smash"]
+            while left >= need and n < 60:
+                left -= min(left, need + C.CHARGE_EXTRA)
+                left = min(C.MAX_STAMINA, max(0.0, left - C.SPRINT_DRAIN * sprint) + C.REGEN_MOVING * (2.3 - 0.6 - sprint))
+                n += 1
+            return n
+        self.assertGreaterEqual(smashes(0.5), 10)
+        self.assertGreaterEqual(smashes(1.7), 5)            # sprinting all the time
+        self.assertLessEqual(smashes(1.0), 12)              # but it still has to be shared out
+
 
 def game():
     """One shared Game (ShowBase allows a single instance), stepped at 60 fps without drawing."""

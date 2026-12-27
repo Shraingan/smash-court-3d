@@ -4,12 +4,14 @@ TIME_SCALE = 0.80            # simulated seconds per real second
 PHYS_DT = 1.0 / 120.0        # shuttle integration step (same as the solvers: predictions are exact)
 
 # ---------------------------------------------------------------- stamina
+# A trained player keeps attacking through a long rally: a dozen full jump smashes in a row with normal footwork, half of
+# that when every step is sprinted (tests: Rules.test_stamina_lasts_for_a_long_attack).
 MAX_STAMINA = 100.0
-JUMP_COST = 7.0
-COST = dict(clear=10, flat_clear=9, lift=8, push=7, drop=4, net=3, block=4, drive=7, smash=13, jump_smash=14,
-            serve_high=2, serve_short=1, dive=15, dive_lift=0)
-REGEN_STILL, REGEN_MOVING = 14.5, 8.5
-SPRINT_DRAIN = 16.0
+JUMP_COST = 3.0
+COST = dict(clear=4, flat_clear=4, lift=3, push=3, drop=2, net=1, block=2, drive=3, smash=6, jump_smash=7,
+            serve_high=1, serve_short=1, dive=8, dive_lift=0)
+REGEN_STILL, REGEN_MOVING = 14.5, 7.0
+SPRINT_DRAIN = 5.0
 
 # ---------------------------------------------------------------- shots
 SHOT_NAMES = dict(clear="高远球", flat_clear="平高球", lift="挑球", push="推后场", drop="吊球", net="放网",
@@ -31,7 +33,7 @@ SMASH_SPEED = (52.0, 56.0)   # m/s: ~187 km/h, up to ~389 km/h with a full charg
 JUMP_SPEED = (60.0, 58.0)    # m/s: ~216 km/h, up to ~425 km/h
 CHARGE_TIME = 0.45           # seconds of holding K for a full charge
 AIR_CHARGE_TIME = 0.30       # ... while airborne (there is less time)
-CHARGE_EXTRA = 6.0           # extra stamina at full charge
+CHARGE_EXTRA = 3.0           # extra stamina at full charge
 
 # ---------------------------------------------------------------- hitting
 REACH = 1.30                 # body-zone radius
