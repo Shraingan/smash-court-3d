@@ -672,13 +672,13 @@ class Hitting:
             g.fx.burst(p, (1.0, 0.35, 0.15, 1), 2.1, 0.4)
             g.fx.burst(p, (1.0, 0.8, 0.4, 1), 1.35, 0.3, ring=False)
         if big:
-            g.sfx("smash", (1.0 if heavy else 0.8) * near, 0.93 if heavy else 1.04)
+            g.sfx("smash", (1.0 if heavy else 0.8) * near, 0.98 if heavy else 1.03)
             if heavy:
                 g.sfx("ooh", 0.45)
         elif shot in ("drop", "net", "block"):
-            g.sfx("hit_light", 0.6 * near)
+            g.sfx("hit_light", 0.5 * near)
         else:
-            g.sfx("hit", 0.8 * near, 1.08 if shot == "drive" else 1.0)
+            g.sfx("hit", 0.62 * near, 1.05 if shot == "drive" else 1.0)
         kmh = int(speed * 3.6)
         if human:
             if heavy:

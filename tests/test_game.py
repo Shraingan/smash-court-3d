@@ -589,6 +589,24 @@ class Audio(unittest.TestCase):
                 self.assertLess(low / total, 0.25)
                 self.assertGreater(early / total, 0.85)
 
+    def test_strokes_have_the_shape_of_recorded_ones(self):
+        """Recorded high tension strokes: up at once, much weaker 4 ms later, strings heard at 2 kHz."""
+        from game.audio import sound as S
+        ms = S.SR // 1000
+        for gen in (S.gen_hit, S.gen_hit_light, S.gen_smash, S.gen_serve):
+            for seed in range(4):
+                with self.subTest(gen=gen.__name__, seed=seed):
+                    x = [float(v) for v in gen(random.Random(seed))]
+                    e = [sum(v * v for v in x[i:i + ms]) for i in range(0, 40 * ms, ms)]
+                    top = e.index(max(e))
+                    self.assertLessEqual(top, 1)
+                    self.assertLess(max(e[top + 4:top + 6]), 0.28 * e[top])
+                    head = x[:20 * ms]
+                    total = sum(v * v for v in head)
+                    strings = sum(v * v for v in S._bandpass(head, S._PING, 4.0)) / total
+                    self.assertGreater(strings, 0.08)               # the ping is there
+                    self.assertLess(strings, 0.50)                  # but it is no beep
+
 
 class Partner(unittest.TestCase):
     """Doubles: every shuttle has somebody who goes for it, whatever the human does."""

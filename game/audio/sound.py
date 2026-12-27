@@ -25,7 +25,7 @@ import threading
 import wave
 from array import array
 
-VERSION = 8
+VERSION = 9
 SR = 32000
 TWO_PI = 2.0 * math.pi
 
@@ -308,53 +308,82 @@ def _sweep(x, centre, q):
 # Racket, shuttle, shoes
 # ---------------------------------------------------------------------------
 
-# Tight string bed: a short bright "ping" (about 1.2 kHz and its inharmonic overtones) on top of a very short crack.
-# Hardly anything sits below 700 Hz and the hall answers only faintly: weight and echo would make it a dull "pock".
-_STRINGS = ((1210, .0070, .34), (1890, .0062, .40), (2760, .0058, .52), (3880, .0048, .46), (5150, .0036, .34),
-            (6900, .0024, .20), (9100, .0015, .12))
+# Measured on recordings of professionals (28-31 lb, thin strings).  Three things make the stroke crisp:
+#   1. a crack with everything between 1 and 8 kHz in it: up within 0.3 ms, 10 dB down again 2 ms later;
+#   2. the ping of the tight string bed at about 2 kHz and its octave, gone after some 15 ms;
+#   3. the bright reflection from the floor about 10 ms later, then silence until the far wall answers.
+# Below 800 Hz there is next to nothing: that is the dull "pock" of a loose racket.
+_PING = 2060.0
+_BED = ((0.60, .0040, .16), (1.0, .0074, 1.0), (1.045, .0060, .50), (1.37, .0045, .26), (1.63, .0040, .24),
+        (1.98, .0056, .62), (2.07, .0045, .34), (2.62, .0032, .24), (3.35, .0024, .20), (4.30, .0016, .14))
+
+
+def _strike(n, rng, crack, body, ping, pitch=1.0, soft=0.0, weight=0.0):
+    """Shuttle on the string bed, without the room.  crack: the first millisecond, body: the short noise after it,
+    ping: the strings, soft: seconds the contact takes to build up, weight: what the arm adds below 1 kHz."""
+    raw = _noise(n, rng)
+    air = _highpass(_highpass(raw, 1500), 900)
+    x = _mul(air, _decay(n, 0.00055, soft), crack)
+    second = _n(rng.uniform(0.0006, 0.0010))            # cork first, then the strings throw it out
+    _add(x, _mul(_highpass(_noise(n, rng), 1800), _decay(n, 0.0005, soft)), crack * rng.uniform(0.45, 0.7), second)
+    _add(x, _mul(_highpass(_bandpass(raw, 2000 * rng.uniform(0.93, 1.07), 0.34), 650), _decay(n, 0.0021, soft)), body)
+    f = _PING * pitch * rng.uniform(0.97, 1.03)
+    _add(x, _modes(n, rng, [(f * r, tau, g) for r, tau, g in _BED], 0.008, 0.00015 + soft), ping)
+    if weight:
+        _add(x, _modes(n, rng, ((640, .0042, .5), (880, .0040, .6)), 0.05, 0.0004), weight)
+    return x
+
+
+def _court(x, rng, floor, wall, dark=6500.0):
+    """The stroke in the hall: floor and near things bright and early, the far wall once, a thin tail."""
+    n = len(x)
+    bright, far = _lowpass(x, dark), _dull(x, 3600.0, 2)
+    out = list(x)
+    base = rng.uniform(0.0088, 0.0108)
+    for t, g in ((0.55, 0.40), (1.0, 1.0), (1.22, 0.55), (1.62, 0.45), (1.95, 0.25)):
+        _add(out, bright, g * floor * rng.uniform(0.85, 1.15), _n(base * t))
+    for t, g in ((0.0535, 0.7), (0.0572, 1.0), (0.0631, 0.7), (0.0710, 0.4)):
+        _add(out, far, g * wall * rng.uniform(0.85, 1.15), _n(t))
+    d = _n(0.012)
+    power = math.sqrt(sum(v * v for v in x) / SR) * 26.0
+    haze = _dull(_highpass(_noise(n - d, rng), 700), 3600.0, 2)
+    _add(out, _mul(haze, _decay(n - d, 0.075, 0.006), power), wall * 0.55, d)
+    return out
+
+
+def _snap(x, drive):
+    """Rounds off only the very tip of the crack, so that the rest is not buried far below it."""
+    pk = max(abs(v) for v in x)
+    k = drive / pk
+    t = math.tanh
+    return [t(v * k) for v in x]
 
 
 def gen_hit(rng):
-    """Clear, lift, drive: a dry, crisp 'pak'."""
-    n = _n(0.26)
-    raw = _noise(n, rng)
-    x = _mul(_highpass(_highpass(raw, 2600), 2600), _decay(n, 0.0016, 0.0002), 0.85)
-    _add(x, _mul(_bandpass(raw, 3100 * rng.uniform(0.93, 1.07), 0.7), _decay(n, 0.0034, 0.0003)), 1.1)
-    _add(x, _modes(n, rng, _STRINGS, 0.03, 0.0002), 0.85)
-    _add(x, _modes(n, rng, ((520, .0060, .5), (840, .0050, .4))), 0.45)
-    return _finalize(_hall(x, rng, 0.16, 0.09, 4200.0), fade_in=0.0002, fade_out=0.05)
+    """Clear, lift, drive: a dry, ringing 'pak'."""
+    n = _n(0.30)
+    x = _snap(_strike(n, rng, 1.6, 2.3, 0.33, weight=0.14), 1.4)
+    return _finalize(_court(x, rng, 0.24, 0.13), -1.5, fade_in=0.0001, fade_out=0.06)
 
 
 def gen_hit_light(rng):
-    """Net shot, drop, block: the shuttle only touches the strings, a small clear 'tick'."""
-    n = _n(0.18)
-    raw = _noise(n, rng)
-    x = _mul(_bandpass(raw, 2500 * rng.uniform(0.92, 1.08), 0.7), _decay(n, 0.0024, 0.0005), 0.9)
-    _add(x, _modes(n, rng, _STRINGS[:5], 0.03, 0.0005), 0.80)
-    _add(x, _modes(n, rng, ((560, .0060, .5), (900, .0050, .4)), attack=0.0006), 0.45)
-    return _finalize(_hall(_lowpass(x, 6500), rng, 0.12, 0.08, 3600.0), fade_in=0.0004, fade_out=0.04)
+    """Net shot, drop, block: the strings are only touched, a small clear 'tick'."""
+    n = _n(0.20)
+    x = _strike(n, rng, 0.9, 1.5, 0.33, 0.94, 0.0003, 0.12)
+    return _finalize(_court(_lowpass(x, 8000), rng, 0.16, 0.06), -2.0, fade_in=0.0002, fade_out=0.05)
 
 
 def gen_smash(rng):
-    """The shuttle is crushed on the strings: a whip crack, bright and dense, with a touch of weight below."""
+    """The shuttle is crushed on the strings: the same crack, denser and louder, and the hall throws it back."""
     n = _n(0.50)
-    raw = _noise(n, rng)
-    x = _mul(_highpass(_highpass(raw, 2200), 2200), _decay(n, 0.0032, 0.0001), 1.7)
-    _add(x, _mul(_bandpass(raw, 2500 * rng.uniform(0.94, 1.06), 0.55), _decay(n, 0.0060, 0.0002)), 2.0)
-    _add(x, _modes(n, rng, _STRINGS, 0.03, 0.0002), 1.1)
-    _add(x, _modes(n, rng, ((330, .0080, .5), (560, .0065, .5), (820, .0055, .5))), 0.75)
-    t = math.tanh
-    x = [t(v * 1.6) for v in x]
-    return _finalize(_hall(x, rng, 0.26, 0.13, 3800.0), fade_in=0.0002, fade_out=0.10)
+    x = _snap(_strike(n, rng, 2.1, 3.4, 0.37, 1.03, weight=0.30), 2.8)
+    return _finalize(_court(_lowpass(x, 10000), rng, 0.34, 0.24, 8000.0), -0.5, fade_in=0.0001, fade_out=0.10)
 
 
 def gen_serve(rng):
-    n = _n(0.20)
-    raw = _noise(n, rng)
-    x = _mul(_bandpass(raw, 2700, 0.7), _decay(n, 0.0028, 0.0004), 1.0)
-    _add(x, _modes(n, rng, _STRINGS[:6], 0.03, 0.0003), 0.80)
-    _add(x, _modes(n, rng, ((540, .0060, .5), (880, .0050, .4))), 0.45)
-    return _finalize(_hall(_lowpass(x, 8000), rng, 0.14, 0.08, 3800.0), fade_in=0.0003, fade_out=0.04)
+    n = _n(0.22)
+    x = _strike(n, rng, 1.1, 1.7, 0.23, 0.97, 0.0002, 0.12)
+    return _finalize(_court(_lowpass(x, 9000), rng, 0.18, 0.08), -2.0, fade_in=0.0002, fade_out=0.05)
 
 
 def gen_swing(rng):
