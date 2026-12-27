@@ -223,6 +223,12 @@ class Hitting:
                                      and not a.pending["air"] and not self._high_soon(a))
 
     def step_input(self, dt, rdt):
+        self._step_input(dt, rdt)
+        a = self.g.player                       # the charge is seen from the moment K goes down, also while running
+        if a.pending is None:
+            self._show_charge(a, a.intent)
+
+    def _step_input(self, dt, rdt):
         """Everything pressed earlier that is still waiting for its moment."""
         g = self.g
         a = g.player
@@ -240,13 +246,14 @@ class Hitting:
         if it is None:
             return
         it["t"] += dt
-        if it["kind"] == "smash" and g.controls.down(K.asciiKey("k")):
+        if self._loading(it):
             it["held"] += rdt
+            it["charge"] = self._load(a, it["charge"], rdt)
         else:
             it["held"] = 0.0
         if self.incoming(a):
             it["air"] = False                   # meant for this shuttle: no practice swing if someone else plays it
-        else:
+        elif not self._loading(it):             # a held K waits, loaded, for the next shuttle
             it["left"] -= dt
             if it["left"] <= 0.0:
                 a.intent = None
@@ -266,7 +273,7 @@ class Hitting:
             clip, eta = self._plan(a, it["kind"])
             if eta is None or eta > (C.CHARGE_WINDOW if it["held"] >= C.CHARGE_PRESS else self._window(a, clip)):
                 return
-        elif not it["air"] or self._opponent_strikes(a) < 0.8 * C.INPUT_BUFFER:
+        elif self._loading(it) or not it["air"] or self._opponent_strikes(a) < 0.8 * C.INPUT_BUFFER:
             return
         else:                                   # nothing to hit: a quick practice swing
             clip = shots.clip_for(it["kind"], 1.3 if it["kind"] == "drive" else 2.5, 0.3, a.jump is not None)
@@ -432,22 +439,33 @@ class Hitting:
         if pend and pend["charging"]:
             pend["charging"] = False
 
+    def _loading(self, it):
+        """K is held down for the smash that waits."""
+        return it["kind"] == "smash" and self.g.controls.down(K.asciiKey("k"))
+
+    def _load(self, a, before, rdt):
+        """The charge after holding K for another rdt seconds, as far as the stamina allows."""
+        most = max(0.0, min(1.0, (a.stamina - C.COST["smash"]) / C.CHARGE_EXTRA))
+        charge = min(most, before + rdt / (C.AIR_CHARGE_TIME if a.airborne else C.CHARGE_TIME))
+        if before < 1.0 <= charge:
+            self.g.tag(a, "满蓄力！", (1.0, 0.55, 0.2, 1), duration=0.55)
+        return charge
+
+    def _show_charge(self, a, stroke):
+        """Ring round the feet and glow on the racket; stroke: the pending swing or the waiting intent, if any."""
+        self.g.fx.set_charge(a.key, stroke["charge"] if stroke is not None and stroke["kind"] == "smash" else None,
+                             a.char.sweet.getPos(self.g.render), a.pos)
+
     def _charge(self, a, pend, rdt):
         g = self.g
         if pend["charging"]:
-            maxc = max(0.0, min(1.0, (a.stamina - C.COST["smash"]) / C.CHARGE_EXTRA))
             if not g.controls.down(K.asciiKey("k")) or pend["t_charge"] > 2.2:
                 pend["charging"] = False
             else:
                 pend["t_charge"] += rdt
-                before = pend["charge"]
-                full = C.AIR_CHARGE_TIME if a.airborne else C.CHARGE_TIME
-                pend["charge"] = min(maxc, before + rdt / full)
-                if before < 1.0 <= pend["charge"]:
-                    g.tag(a, "满蓄力！", (1.0, 0.55, 0.2, 1), duration=0.55)
+                pend["charge"] = self._load(a, pend["charge"], rdt)
         if a is g.player:
-            g.fx.set_charge(a.key, pend["charge"] if pend["kind"] == "smash" else None,
-                            a.char.sweet.getPos(g.render), a.pos)
+            self._show_charge(a, pend)
 
     def step(self, a, dt, rdt):
         """Advance the pending swing of one athlete; plays the shuttle when the racket is there."""

@@ -4,12 +4,14 @@ TIME_SCALE = 0.80            # simulated seconds per real second
 PHYS_DT = 1.0 / 120.0        # shuttle integration step (same as the solvers: predictions are exact)
 
 # ---------------------------------------------------------------- stamina
+# A trained player keeps attacking through a long rally: a dozen full jump smashes in a row with normal footwork, half of
+# that when every step is sprinted (tests: Rules.test_stamina_lasts_for_a_long_attack).
 MAX_STAMINA = 100.0
-JUMP_COST = 7.0
-COST = dict(clear=10, flat_clear=9, lift=8, push=7, drop=4, net=3, block=4, drive=7, smash=13, jump_smash=14,
-            serve_high=2, serve_short=1, dive=15, dive_lift=0)
-REGEN_STILL, REGEN_MOVING = 14.5, 8.5
-SPRINT_DRAIN = 16.0
+JUMP_COST = 3.0
+COST = dict(clear=4, flat_clear=4, lift=3, push=3, drop=2, net=1, block=2, drive=3, smash=6, jump_smash=7,
+            serve_high=1, serve_short=1, dive=8, dive_lift=0)
+REGEN_STILL, REGEN_MOVING = 14.5, 7.0
+SPRINT_DRAIN = 5.0
 
 # ---------------------------------------------------------------- shots
 SHOT_NAMES = dict(clear="高远球", flat_clear="平高球", lift="挑球", push="推后场", drop="吊球", net="放网",
@@ -31,7 +33,7 @@ SMASH_SPEED = (52.0, 56.0)   # m/s: ~187 km/h, up to ~389 km/h with a full charg
 JUMP_SPEED = (60.0, 58.0)    # m/s: ~216 km/h, up to ~425 km/h
 CHARGE_TIME = 0.45           # seconds of holding K for a full charge
 AIR_CHARGE_TIME = 0.30       # ... while airborne (there is less time)
-CHARGE_EXTRA = 6.0           # extra stamina at full charge
+CHARGE_EXTRA = 3.0           # extra stamina at full charge
 
 # ---------------------------------------------------------------- hitting
 REACH = 1.30                 # body-zone radius
@@ -62,7 +64,7 @@ SWING_VOLUME = {"clear": 0.34, "smash": 0.34, "jump_smash": 0.34, "bh_high": 0.3
 INPUT_BUFFER = 0.40          # a key pressed a little too early is kept this long
 SERVE_BUFFER = 0.80          # ... and during the own serve
 AIR_BUFFER = 0.25            # jump / dive pressed this long before landing
-SWING_RUN, CHARGE_RUN = 0.92, 0.72      # running speed during the backswing / while charging
+SWING_RUN, CHARGE_RUN = 0.95, 0.90      # running speed during the backswing / while charging
 
 # ---------------------------------------------------------------- movement
 RUN_SPEED = 5.4
@@ -77,7 +79,7 @@ JUMP_G = 9.81
 LAND_LAG = 0.14              # seconds of reduced speed after landing
 
 # position assist: small automatic adjusting steps toward the hitting spot (never against the keys)
-ASSIST = {"第三人称": dict(range=0.75, speed=1.7, blend=0.18, reach=0.0, lunge=2.9),
+ASSIST = {"第三人称": dict(range=0.75, speed=2.4, blend=0.18, reach=0.0, lunge=2.9),
           "第一人称": dict(range=1.55, speed=3.0, blend=0.42, reach=0.22, lunge=3.6)}
 AI_LUNGE = 2.7               # same final adjusting step for the computer players
 DOUBLES_ERRORS = 0.50        # doubles: share of their singles errors the opponents make (sets the balance)

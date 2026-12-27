@@ -92,11 +92,12 @@ class Movement:
         along = want.dot(dn)
         if along < 0.25:
             return v                                   # moving somewhere else on purpose
-        w = cfg["blend"] * (0.5 + 0.5 * near)
+        # a held key always runs at full speed: braking near the spot feels like glue.  The last step is made for
+        # the player when the key is let go; close to the spot the direction is left alone too, it would swerve
+        w = cfg["blend"] * (0.5 + 0.5 * near) * min(1.0, dist / 0.6)
         v = (want * (1.0 - w) + dn * w)
         v.normalize()
-        # ease into the spot instead of overrunning it
-        return v * min(vmax, max(1.6, dist * 13.0) if dist < 0.42 else vmax)
+        return v * vmax
 
     # ------------------------------------------------------------------ integration
     def accel(self, a, target_v, dt, acc):
