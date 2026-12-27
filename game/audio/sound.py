@@ -25,14 +25,15 @@ import threading
 import wave
 from array import array
 
-VERSION = 9
+VERSION = 10
 SR = 32000
 TWO_PI = 2.0 * math.pi
 
 # takes of each sound
-TAKES = {"hit": 5, "hit_light": 5, "smash": 4, "serve": 2, "net": 2, "land": 2, "swing": 4, "squeak": 6, "step": 5,
+TAKES = {"hit": 5, "hit_light": 5, "smash": 4, "power": 3, "serve": 2, "net": 2, "land": 2, "swing": 5, "swing_big": 4, "squeak": 6, "step": 5,
          "slide": 2, "cheer": 2, "applause": 2, "ooh": 2, "groan": 2}
 VARY = 0.035              # natural sounds: random change of the playing speed
+SWING_LEAD = 0.095        # s from the start of a swing sound to its loudest moment: just before the shuttle is hit
 AMBIENT_VOLUME = 0.26     # relative playback volume of the ambient loop
 
 
@@ -174,7 +175,12 @@ def _write_wav(path, pcm):
         w.writeframes(pcm.tobytes())
     finally:
         w.close()
-    os.replace(tmp, path)
+    try:
+        os.replace(tmp, path)
+    except PermissionError:                 # a second copy of the game has just written the same sound
+        os.remove(tmp)
+        if not os.path.exists(path):
+            raise
 
 
 # ---------------------------------------------------------------------------
@@ -362,39 +368,66 @@ def _snap(x, drive):
 def gen_hit(rng):
     """Clear, lift, drive: a dry, ringing 'pak'."""
     n = _n(0.30)
-    x = _snap(_strike(n, rng, 1.6, 2.3, 0.33, weight=0.14), 1.4)
-    return _finalize(_court(x, rng, 0.24, 0.13), -1.5, fade_in=0.0001, fade_out=0.06)
+    x = _snap(_strike(n, rng, 1.6, 2.3, 0.33, weight=0.24), 3.0)
+    return _finalize(_court(x, rng, 0.28, 0.16), -0.5, fade_in=0.0001, fade_out=0.06)
 
 
 def gen_hit_light(rng):
     """Net shot, drop, block: the strings are only touched, a small clear 'tick'."""
     n = _n(0.20)
-    x = _strike(n, rng, 0.9, 1.5, 0.33, 0.94, 0.0003, 0.12)
+    x = _snap(_strike(n, rng, 0.9, 1.5, 0.25, 0.94, 0.0002, 0.14), 1.5)
     return _finalize(_court(_lowpass(x, 8000), rng, 0.16, 0.06), -2.0, fade_in=0.0002, fade_out=0.05)
 
 
 def gen_smash(rng):
     """The shuttle is crushed on the strings: the same crack, denser and louder, and the hall throws it back."""
     n = _n(0.50)
-    x = _snap(_strike(n, rng, 2.1, 3.4, 0.37, 1.03, weight=0.30), 2.8)
-    return _finalize(_court(_lowpass(x, 10000), rng, 0.34, 0.24, 8000.0), -0.5, fade_in=0.0001, fade_out=0.10)
+    x = _snap(_strike(n, rng, 2.1, 3.4, 0.37, 1.03, weight=0.42), 3.6)
+    return _finalize(_court(_lowpass(x, 10000), rng, 0.40, 0.28, 8000.0), -0.3, fade_in=0.0001, fade_out=0.10)
 
 
 def gen_serve(rng):
     n = _n(0.22)
-    x = _strike(n, rng, 1.1, 1.7, 0.23, 0.97, 0.0002, 0.12)
+    x = _snap(_strike(n, rng, 1.1, 1.7, 0.17, 0.97, 0.0002, 0.16), 1.8)
     return _finalize(_court(_lowpass(x, 9000), rng, 0.18, 0.08), -2.0, fade_in=0.0002, fade_out=0.05)
 
 
+def gen_power(rng):
+    """Lies under a hard smash: the punch of arm, frame and floor, and the shuttle tearing away through the air.
+    Rises only behind the crack, so that the two neither blur nor clip."""
+    n = _n(0.42)
+    x = _modes(n, rng, ((118, .034, .55), (176, .030, .95), (262, .024, .90), (395, .016, .70), (590, .010, .40)), 0.05, 0.0060)
+    _add(x, _mul(_dull(_noise(n, rng), 620, 2), _decay(n, 0.017, 0.007)), 3.2)
+    x = _snap(x, 1.8)
+    rush = _sweep(_noise(n, rng), lambda u: 900.0 + 2300.0 * math.exp(-u / 0.30), 0.9)
+    _add(x, _mul(rush, _decay(n, 0.060, 0.012)), 0.42, _n(0.004))
+    return _finalize(_hall(x, rng, 0.22, 0.12, 1500.0), -3.5, fade_in=0.004, fade_out=0.10)
+
+
+def _whoosh(rng, dur, top, width, q):
+    """A racket cutting the air: pitch and level rise with its speed and are highest SWING_LEAD after the start."""
+    n = _n(dur)
+    rise = SWING_LEAD / dur
+    fall = 0.75 * (1.0 - rise)
+
+    def pace(u):
+        return math.exp(-((u - rise) / (width * rise if u < rise else 0.6 * fall)) ** 2)
+    shaft = _sweep(_noise(n, rng), lambda u: 300.0 + top * pace(u), q)               # shaft and frame
+    strings = _sweep(_noise(n, rng), lambda u: 900.0 + 1.9 * top * pace(u), 1.2)     # finer hiss of the strings
+    x = [(a + 0.45 * b) * pace(i / n) ** 1.6 for i, (a, b) in enumerate(zip(shaft, strings))]
+    return _dull(x, 5200, 2)
+
+
 def gen_swing(rng):
-    """Racket cutting the air."""
-    n = _n(rng.uniform(0.17, 0.22))
-    peak, top = rng.uniform(0.52, 0.62), rng.uniform(1500, 2000)
-    x = _sweep(_noise(n, rng), lambda u: 380.0 + top * math.exp(-((u - peak) / 0.17) ** 2), 1.5)
-    for i in range(n):
-        u = i / n
-        x[i] *= math.exp(-((u - peak) / 0.19) ** 2)
-    return _finalize(_dull(x, 2800, 2), fade_in=0.02, fade_out=0.03)
+    """Ordinary stroke: a short 'hff'."""
+    x = _whoosh(rng, rng.uniform(0.16, 0.19), rng.uniform(1500, 1900), 0.62, 1.6)
+    return _finalize(x, fade_in=0.01, fade_out=0.03)
+
+
+def gen_swing_big(rng):
+    """Full smash swing: a longer, sharper 'whoosh'."""
+    x = _whoosh(rng, rng.uniform(0.21, 0.24), rng.uniform(2200, 2700), 0.72, 2.2)
+    return _finalize(x, -2.0, fade_in=0.006, fade_out=0.05)
 
 
 def gen_net(rng):
@@ -646,6 +679,7 @@ def gen_error(rng):
 
 
 _SIMPLE = {"hit_light": gen_hit_light, "hit": gen_hit, "smash": gen_smash, "serve": gen_serve, "swing": gen_swing,
+           "swing_big": gen_swing_big, "power": gen_power,
            "net": gen_net, "land": gen_land, "step": gen_step, "squeak": gen_squeak, "slide": gen_slide,
            "click": gen_click, "hover": gen_hover, "error": gen_error}
 _CROWD = {"cheer": gen_cheer, "applause": gen_applause, "ooh": gen_ooh, "groan": gen_groan, "ambient": gen_ambient}

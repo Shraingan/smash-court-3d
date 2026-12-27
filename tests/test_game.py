@@ -468,6 +468,21 @@ class Contact(unittest.TestCase):
             del g.flight.launch
         return None
 
+    def test_swing_is_heard_just_before_the_hit(self):
+        g = self.g
+        for kind, swing, hit in (("clear", "swing", "hit"), ("smash", "swing_big", "smash"), ("drop", "swing", "hit_light")):
+            with self.subTest(kind=kind):
+                heard = []
+                g.sfx = lambda name, volume=1.0, rate=1.0: heard.append((name, g.sim_time))
+                try:
+                    self.assertIsNotNone(self.play(kind), "not hit")
+                finally:
+                    del g.sfx
+                names = [n for n, _ in heard]
+                self.assertEqual(names.count(swing), 1)
+                gap = heard[names.index(hit)][1] - heard[names.index(swing)][1]
+                self.assertTrue(0.03 < gap < 0.13, gap)
+
     def test_racket_goes_through_the_shuttle(self):
         for kind, shot in (("clear", {}), ("smash", {}), ("drop", {}),
                            ("drive", dict(shot="drive", target=(0.6, -5.0), start=(0, 3.0, 1.5))),
@@ -606,6 +621,17 @@ class Audio(unittest.TestCase):
                     strings = sum(v * v for v in S._bandpass(head, S._PING, 4.0)) / total
                     self.assertGreater(strings, 0.08)               # the ping is there
                     self.assertLess(strings, 0.50)                  # but it is no beep
+
+    def test_smash_has_weight(self):
+        """The layer under a smash is low and slower than the crack, both together do not clip."""
+        from game.audio import sound as S
+        for seed in range(3):
+            x = [v / 32768.0 for v in S.gen_power(random.Random(seed))]
+            smash = [v / 32768.0 for v in S.gen_smash(random.Random(seed))]
+            total = sum(v * v for v in x)
+            self.assertGreater(sum(v * v for v in S._lowpass(x, 700)) / total, 0.5)
+            self.assertGreater(sum(v * v for v in x), 0.5 * sum(v * v for v in smash))
+            self.assertLess(max(abs(a + b) for a, b in zip(x, smash)), 1.25)
 
 
 class Partner(unittest.TestCase):

@@ -56,6 +56,9 @@ LATE_CONTACT = 0.10          # the shuttle can still be hit this long after the 
 FOLLOW_CANCEL = 0.08         # after contact: from now on a new shot may start ...
 RUN_CANCEL = 0.11            # ... and running breaks off the follow-through
 AIR_SWING_SPEED = 1.2
+# how loud the racket cuts the air before each stroke (smashes: see Hitting._whoosh)
+SWING_VOLUME = {"clear": 0.34, "smash": 0.34, "jump_smash": 0.34, "bh_high": 0.30, "drive": 0.32, "bh_drive": 0.30,
+                "lift": 0.26, "bh_lift": 0.26, "drop": 0.20, "net": 0.10}
 INPUT_BUFFER = 0.40          # a key pressed a little too early is kept this long
 SERVE_BUFFER = 0.80          # ... and during the own serve
 AIR_BUFFER = 0.25            # jump / dive pressed this long before landing
