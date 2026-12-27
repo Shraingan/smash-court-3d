@@ -1,4 +1,5 @@
 """Headless checks.  Run from the project root:  python -m unittest discover -s tests -v"""
+import math
 import os
 import random
 import sys
@@ -592,46 +593,52 @@ class Audio(unittest.TestCase):
                 self.assertLess(max(parts), 0.10)
                 self.assertLess(max(map(abs, x)), 0.46)
 
-    def test_strokes_are_crisp(self):
-        """Hits are over at once and bright: little is left below 700 Hz."""
-        from game.audio import sound as S
-        for gen in (S.gen_hit, S.gen_hit_light, S.gen_smash, S.gen_serve):
-            with self.subTest(gen=gen.__name__):
-                x = [v / 32768.0 for v in gen(random.Random(5))]
-                total = sum(v * v for v in x)
-                low = sum(v * v for v in S._lowpass(S._lowpass(x, 700), 700))
-                early = sum(v * v for v in x[:int(0.03 * S.SR)])
-                self.assertLess(low / total, 0.25)
-                self.assertGreater(early / total, 0.85)
-
-    def test_strokes_have_the_shape_of_recorded_ones(self):
-        """Recorded high tension strokes: up at once, much weaker 4 ms later, strings heard at 2 kHz."""
+    def test_strokes_sound_like_a_broadcast(self):
+        """Measured at the All England: up at once, full for some 15 ms, then the arena answers about 19 dB below."""
         from game.audio import sound as S
         ms = S.SR // 1000
-        for gen in (S.gen_hit, S.gen_hit_light, S.gen_smash, S.gen_serve):
-            for seed in range(4):
+
+        def level(x, a, b):
+            return 10.0 * math.log10(sum(v * v for v in x[a * ms:b * ms]) / (b - a) + 1e-9)
+        for gen in (S.gen_hit, S.gen_smash, S.gen_serve):
+            for seed in range(5):
+                with self.subTest(gen=gen.__name__, seed=seed):
+                    x = [v / 32768.0 for v in gen(random.Random(seed))]
+                    e = [level(x, i, i + 1) for i in range(30)]
+                    self.assertGreater(max(e[:2]), max(e) - 4.0)
+                    self.assertLess(max(level(x, i, i + 4) for i in range(24, 120, 2)) - level(x, 0, 4), -6.0)      # one hit, not two
+                    top = level(x, 0, 3)
+                    self.assertTrue(-14.0 < level(x, 4, 12) - top < -0.3, level(x, 4, 12) - top)
+                    self.assertTrue(-26.0 < level(x, 40, 120) - top < -9.0, level(x, 40, 120) - top)
+                    self.assertLess(level(x, 250, 280) - top, -20.0)
+
+    def test_swing_is_a_deep_whoosh(self):
+        """No hiss: most of it below 1.2 kHz, loudest when the shuttle is about to be hit."""
+        from game.audio import sound as S
+        w = S.SR // 50
+        for gen in (S.gen_swing, S.gen_swing_big):
+            for seed in range(5):
                 with self.subTest(gen=gen.__name__, seed=seed):
                     x = [float(v) for v in gen(random.Random(seed))]
-                    e = [sum(v * v for v in x[i:i + ms]) for i in range(0, 40 * ms, ms)]
-                    top = e.index(max(e))
-                    self.assertLessEqual(top, 1)
-                    self.assertLess(max(e[top + 4:top + 6]), 0.28 * e[top])
-                    head = x[:20 * ms]
-                    total = sum(v * v for v in head)
-                    strings = sum(v * v for v in S._bandpass(head, S._PING, 4.0)) / total
-                    self.assertGreater(strings, 0.08)               # the ping is there
-                    self.assertLess(strings, 0.50)                  # but it is no beep
+                    low = S._lowpass(S._lowpass(x, 1200), 1200)
+                    self.assertGreater(sum(v * v for v in low) / sum(v * v for v in x), 0.4)
+                    parts = [sum(v * v for v in x[i:i + w]) for i in range(0, len(x) - w, w // 2)]
+                    self.assertAlmostEqual((parts.index(max(parts)) + 1) * 0.01, S.SWING_LEAD, delta=0.035)
 
     def test_smash_has_weight(self):
-        """The layer under a smash is low and slower than the crack, both together do not clip."""
+        """A smash has a deep layer that a clear lacks, a charged one is the heaviest of all, and nothing clips."""
         from game.audio import sound as S
+
+        def deep(x):
+            return sum(v * v for v in S._lowpass(S._lowpass(x, 350), 350))
         for seed in range(3):
-            x = [v / 32768.0 for v in S.gen_power(random.Random(seed))]
-            smash = [v / 32768.0 for v in S.gen_smash(random.Random(seed))]
-            total = sum(v * v for v in x)
-            self.assertGreater(sum(v * v for v in S._lowpass(x, 700)) / total, 0.5)
-            self.assertGreater(sum(v * v for v in x), 0.5 * sum(v * v for v in smash))
-            self.assertLess(max(abs(a + b) for a, b in zip(x, smash)), 1.25)
+            hit, smash, power, heavy = ([v / 32768.0 for v in gen(random.Random(seed))]
+                                        for gen in (S.gen_hit, S.gen_smash, S.gen_power, S.gen_smash_heavy))
+            both = [0.95 * a + 0.57 * b for a, b in zip(smash, power)]
+            self.assertLess(max(map(abs, both)), 1.2)
+            self.assertLess(max(map(abs, heavy)), 1.0)
+            self.assertGreater(deep(both), 2.0 * deep(hit))
+            self.assertGreater(deep(heavy), 4.0 * deep(hit))
 
 
 class Partner(unittest.TestCase):

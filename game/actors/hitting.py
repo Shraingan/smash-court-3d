@@ -488,7 +488,7 @@ class Hitting:
         pend["heard"] = True
         near = 1.0 if a.side < 0 else 0.6
         if pend["kind"] == "smash":
-            self.g.sfx("swing_big", (0.42 + 0.23 * pend["charge"]) * near, 0.96 + 0.08 * pend["charge"])
+            self.g.sfx("swing_big", (0.40 + 0.12 * pend["charge"]) * near, 0.96 + 0.08 * pend["charge"])
         else:
             self.g.sfx("swing", (0.42 if pend["air"] else C.SWING_VOLUME[pend["clip"]]) * near)
 
@@ -688,14 +688,17 @@ class Hitting:
             g.fx.burst(p, (1.0, 0.35, 0.15, 1), 2.1, 0.4)
             g.fx.burst(p, (1.0, 0.8, 0.4, 1), 1.35, 0.3, ring=False)
         if big:
-            g.sfx("smash", (1.0 if heavy else 0.92) * near, 0.98 if heavy else 1.03)
-            g.sfx("power", min(1.0, 0.55 + 0.45 * charge + (0.15 if heavy else 0.0)) * near, 0.95 if heavy else 1.06)
+            if heavy:
+                g.sfx("smash_heavy", near)
+            else:
+                g.sfx("smash", 0.95 * near, 1.03)
+                g.sfx("power", (0.42 + 0.23 * charge) * near, 1.06)
             if heavy:
                 g.sfx("ooh", 0.45)
         elif shot in ("drop", "net", "block"):
-            g.sfx("hit_light", 0.70 * near)
+            g.sfx("hit_light", 0.80 * near)
         else:
-            g.sfx("hit", 0.85 * near, 1.05 if shot == "drive" else 1.0)
+            g.sfx("hit", 0.92 * near, 1.05 if shot == "drive" else 1.0)
         kmh = int(speed * 3.6)
         if human:
             if heavy:
@@ -775,6 +778,6 @@ class Hitting:
         a.stamina = max(0.0, a.stamina - C.COST[shot])
         g.state = "rally"
         g.flight.launch(a, shot, p, PH.solve_shot(shot, (p.x, p.y, p.z), (tx, ty)), serve=True)
-        g.sfx("serve", 0.9)
+        g.sfx("serve", 0.95)
         if a.team == "P":
             g.tag(a, C.SHOT_NAMES[shot], (0.9, 0.96, 1, 1), duration=0.72)

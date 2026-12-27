@@ -198,7 +198,7 @@ class Diving:
         g.fx.burst(p, (1, 1, 1, 0.9), 0.75, 0.22, ring=False)
         g.shake = 0.22 if human else 0.12
         g.excite = max(g.excite, 0.65)
-        g.sfx("hit", 0.85, 1.03)
+        g.sfx("hit", 0.95, 1.03)
         g.sfx("ooh", 0.5)
         g.tag(a, {"P": "鱼跃救球！", "T": "队友鱼跃救球！"}.get(a.key, "电脑鱼跃救球！"),
               C.SHOT_COLORS["dive_lift"] if a.team == "P" else (0.48, 0.82, 1.0, 1), heavy=True, duration=1.0)
